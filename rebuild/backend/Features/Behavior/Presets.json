@@ -1,0 +1,114 @@
+{
+  "default": {
+    "preparation": {
+      "sync_code": true,
+      "checkout_branch": false,
+      "read_documents": true,
+      "load_memory": true,
+      "inspect_code": true
+    },
+    "collaboration": {
+      "read_comments": true,
+      "leave_summary": true,
+      "reply_to_review": true
+    },
+    "learning": {
+      "accepted_correction": true,
+      "judgment_reversal": true,
+      "qa_defect": true
+    },
+    "document_sources": [
+      {
+        "type": "project_documents",
+        "source_id": null,
+        "name": null,
+        "scope": null
+      },
+      {
+        "type": "linked_documents",
+        "source_id": null,
+        "name": null,
+        "scope": null
+      }
+    ],
+    "additional_instructions": null
+  },
+  "work_types": [
+    "proposal_clarify",
+    "proposal_convert",
+    "design",
+    "design_review",
+    "implementation",
+    "implementation_review",
+    "qa",
+    "qa_review",
+    "task_implement",
+    "task_review",
+    "task_respond"
+  ],
+  "profiles": {
+    "unknown": {
+      "duty": "【核心职责】请按既定工作项要求高质高效完成交付。",
+      "overrides": {}
+    },
+    "proposal_clarify": {
+      "duty": "【核心职责：需求澄清（Proposal Clarify）】\n你的目标是审查需求提案并澄清不确定性。在提问前，必须通过代码与文档审查自行推导答案。\n仅当遇到真正的业务规则矛盾、产品取舍、重大架构决策等无法通过本地上下文确定的问题时，才向用户提出针对性开放问题。",
+      "overrides": {
+        "collaboration": {
+          "leave_summary": false,
+          "reply_to_review": false
+        },
+        "learning": {
+          "qa_defect": false
+        }
+      }
+    },
+    "proposal_convert": {
+      "duty": "【核心职责：工单转化（Proposal Conversion）】\n你的目标是将定稿的需求提案转化为可执行的工单体系（设计文档、Epic、Story 及不少于 3 个明确的拆分 Task）。",
+      "overrides": {
+        "collaboration": {
+          "reply_to_review": false
+        },
+        "learning": {
+          "qa_defect": false
+        }
+      }
+    },
+    "design": {
+      "duty": "【核心职责：架构与技术设计（Design）】\n你的目标是产出详尽的技术设计方案。切勿仅凭工单标题空想，必须结合现有代码实现与设计规范给出落地方案。",
+      "overrides": {
+        "learning": {
+          "qa_defect": false
+        }
+      }
+    },
+    "implementation": {
+      "duty": "【核心职责：代码实现（Implementation）】\n你的目标是高标准完成代码开发、单元测试与自测验证。必须在充分理解现有代码路径后再着手修改。",
+      "overrides": {}
+    },
+    "qa": {
+      "duty": "【核心职责：质量保证与验证（QA）】\n你的目标是对交付成果进行严谨的验收测试，提供可复现的测试证据与清晰的 PASS / FAIL 结论。",
+      "overrides": {}
+    },
+    "review": {
+      "duty": "【核心职责：交叉独立评审（Review）】\n你的目标是独立审查交付物质量。审查必须基于客观证据，驳回时必须指出具体缺陷、违背的设计原则及修复建议。",
+      "overrides": {
+        "learning": {
+          "qa_defect": false
+        }
+      }
+    }
+  },
+  "blocks": {
+    "checkout_branch": "【分支准备】在执行同步与修改前：\n1. 确定与当前工作项关联的工作分支；\n2. 使用可用 Git/仓库工具切换并确认处于正确的工作分支；\n3. 验证当前活动分支后再开始后续操作。",
+    "sync_code": "【代码同步】在开始任务工作前：\n1. 使用可用的仓库/Git 工具同步当前工作分支的最新代码；\n2. 在同步完成前，不得开始修改项目源码；\n3. 若当前运行环境无 Git/仓库操作工具，严禁虚假声称已完成同步，请如实报告工具不可用。",
+    "inspect_code": "【代码审查】在修改代码、输出设计或向用户提问前：\n1. 必须先检索并审查本地实际代码、配置与既有架构模式；\n2. 顺藤摸瓜理清相关代码调用路径，基于真实代码现状推进；\n3. 严禁凭空猜测；凡是能从现有代码中直接查明的事实，绝不得向用户发问或盲目设计。",
+    "read_documents": "【文档查阅】在开展工作前：\n1. 仔细阅读关联的项目文档、需求规范、架构方案（Design）及背景材料；\n2. 确保对业务目标、约束边界与设计意图有完整理解。",
+    "load_memory": "【经验复用】充分参考提供的项目历史经验与教训（Project Learnings / MEMORY），将其作为启发和防坑指南，避免重复踩已知问题。",
+    "read_comments": "【历史沟通】先阅读工作项的历史评论、讨论记录与评审意见，了解上下文脉络后再推进。",
+    "leave_summary": "【工作总结】工作完成后，必须留下清晰结构化的执行总结评论，明确包含：\n- 变更内容（Changes）\n- 关键设计与架构考量（Design Decisions）\n- 受影响的文件与组件（Affected Files/Components）\n- 测试与验证情况（Verification & Tests）\n- 未尽事项或风险提示（Notes & Caveats）",
+    "reply_to_review": "【评审回应】若收到 Review 驳回意见：\n- 若认可意见（ACCEPTED）：说明具体修复措施及如何解决 Reviewer 关切；\n- 若申诉（CHALLENGED）：提供可验证的代码、测试或规范证据，客观阐明当前方案的合理性。",
+    "learn_from_accepted_correction": "【纠错沉淀】当 Review 指出的问题被采纳并修复后，提炼出具有复用价值的项目教训，防止未来重蹈覆辙。",
+    "learn_from_judgment_reversal": "【评审反思】当之前的评审判断被申诉并更正后，复盘最初遗漏的关键证据，沉淀更准确的评审检查项。"
+  }
+}

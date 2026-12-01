@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>AgentBoard.Rebuild</RootNamespace>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);Microsoft.AspNetCore.OpenApi.Generated</InterceptorsNamespaces>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Features/Behavior/Presets.json" LogicalName="AgentBoard.Behavior.Presets.json" />
+    <Content Include="../frontend/dist/**/*" Link="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <ProjectReference Include="../../src/backend-dotnet/src/AgentBoard.Api/AgentBoard.Api.csproj" />
+  </ItemGroup>
+  <Target Name="ExcludeSharedHostSettings" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.Filename)' == 'appsettings' Or '%(ResolvedFileToPublish.Filename)' == 'appsettings.Development'" />
+    </ItemGroup>
+  </Target>
+</Project>

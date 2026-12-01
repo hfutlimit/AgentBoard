@@ -1,0 +1,19 @@
+name: agentboard-rebuild
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: rebuild/Dockerfile
+    image: agentboard-rebuild:local
+    ports:
+      - "127.0.0.1:${AGENTBOARD_REBUILD_PORT:-5128}:8080"
+    volumes:
+      - data:/var/lib/agentboard
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  data: {}

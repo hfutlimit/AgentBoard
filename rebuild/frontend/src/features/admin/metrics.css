@@ -1,0 +1,35 @@
+.totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+.totals > div,
+.totals > a {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+  align-content: start;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  color: var(--text);
+  text-decoration: none;
+}
+.totals small,
+.totals dt,
+.totals span {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.totals strong,
+.totals dd {
+  margin: 0;
+  font-size: clamp(1.35rem, 3vw, 2rem);
+  font-weight: 680;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.totals > a:hover {
+  border-color: var(--accent);
+}

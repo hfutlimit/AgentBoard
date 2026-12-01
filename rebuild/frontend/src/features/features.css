@@ -1,0 +1,202 @@
+.feature-space {
+  color: var(--text);
+  max-width: 1200px;
+  min-width: 0;
+  margin: auto;
+}
+.feature-space .feature-back,
+.feature-space .text-link {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.feature-space .feature-back {
+  display: inline-block;
+  margin: 0 14px 14px 0;
+  font-size: 0.87rem;
+}
+.feature-space .feature-header,
+.feature-space .row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.feature-space .feature-header {
+  margin: 0 0 1.5rem;
+}
+.feature-space h1,
+.feature-space h2,
+.feature-space h3,
+.feature-space p {
+  margin: 0;
+}
+.feature-space h1 {
+  font-size: clamp(1.65rem, 3.2vw, 2.45rem);
+  line-height: 1.25;
+  letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
+}
+.feature-space h2 {
+  font-size: 1.1rem;
+}
+.feature-space h3 {
+  font-size: 1rem;
+}
+.feature-space .meta {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.feature-space .panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: clamp(0.9rem, 2.4vw, 1.45rem);
+}
+.feature-space .feature-stack {
+  display: grid;
+  gap: 1rem;
+}
+.feature-space .compact {
+  display: grid;
+  gap: 0.5rem;
+}
+.feature-space .toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.feature-space .toolbar input[type='search'] {
+  flex: 1 1 12rem;
+}
+.feature-space .actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.feature-space input:not([type='checkbox']),
+.feature-space textarea,
+.feature-space select {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 0.58rem 0.72rem;
+  font: inherit;
+  min-width: 0;
+  max-width: 100%;
+}
+.feature-space textarea {
+  resize: vertical;
+  min-height: 5rem;
+}
+.feature-space label.field {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.feature-space .button {
+  cursor: pointer;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.55rem 0.84rem;
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.feature-space .button.primary {
+  color: white;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.feature-space .button.danger {
+  color: #b13d3d;
+}
+.feature-space button:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+.feature-space .entry {
+  display: grid;
+  gap: 0.4rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--border);
+  text-decoration: none;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.feature-space .entry:last-child {
+  border: 0;
+}
+.feature-space a.entry:hover strong {
+  color: var(--accent);
+}
+.feature-space .pill {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  padding: 0.19rem 0.55rem;
+  font-size: 0.75rem;
+  font-weight: 550;
+}
+.feature-space .pill.act {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.feature-space .error {
+  border-inline-start: 3px solid #ba5858;
+  background: var(--surface);
+  padding: 0.7rem;
+  color: #ac3838;
+  overflow-wrap: anywhere;
+}
+.feature-space .feedback {
+  color: var(--accent);
+  font-size: 0.9rem;
+}
+.feature-space .empty {
+  padding: 1.8rem 0;
+  color: var(--muted);
+}
+.feature-space .contents {
+  overflow-wrap: anywhere;
+}
+.feature-space .contents pre {
+  overflow-x: auto;
+}
+.feature-space .pagination {
+  padding-top: 1rem;
+  justify-content: flex-end;
+}
+.feature-space .columns {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  align-items: start;
+}
+.feature-space .formbox {
+  margin: 0 0 1rem;
+}
+.feature-space :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+@media (max-width: 560px) {
+  .feature-space .feature-header {
+    align-items: flex-start;
+  }
+  .feature-space .toolbar > * {
+    max-width: 100%;
+  }
+  .feature-space .pagination {
+    justify-content: space-between;
+  }
+}
