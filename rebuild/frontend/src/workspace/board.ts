@@ -17,6 +17,9 @@ export interface WorkItem {
   spec?: string
   labels?: string
   estimate?: number | null
+  ready?: boolean
+  blocked_by?: { task_id: number; title: string; status: string }[]
+  assignee?: string | null
   assignee_id?: number | null
   due_date?: string | null
   created_at?: string
@@ -108,6 +111,8 @@ export const reasons: Record<string, Record<string, string>> = {
     workflow_cancelled: '自动流程已取消',
     rework_limit_reached: '达到返工上限',
     out_of_scope: '超出范围',
+    insufficient_agents: '可用执行实例不足',
+    legacy: '历史阻塞',
     duplicate: '重复'
   }
 }
@@ -162,7 +167,10 @@ export async function downloadJson(path: string, filename: string) {
 export function updateRows(rows: WorkItem[], ids: number[], patch: Partial<WorkItem> | null) {
   const changed = new Set(ids)
   return rows.flatMap((row) =>
-    changed.has(row.id) ? (patch ? [{ ...row, ...patch }] : []) : [row]
+    changed.has(row.id) ? (patch ? [{ ...row, ...patch }] : []) :
+      (row.blocked_by && (!patch || patch.status === 'done'))
+        ? [{ ...row, blocked_by: row.blocked_by.filter(p => !changed.has(p.task_id)) }]
+        : [row]
   )
 }
 export function useResource<T>(key: () => string, read: (signal: AbortSignal) => Promise<T>) {

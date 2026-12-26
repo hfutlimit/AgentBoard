@@ -209,7 +209,8 @@ onUnmounted(() => {
           {{ sessionError }}
           <button @click="restore">重试</button>
         </div>
-        <RouterView />
+        <RouterView v-if="profile" :key="profile.id" />
+        <p v-else-if="!sessionError" role="status">正在恢复工作区…</p>
       </main>
     </div>
     <CommandSearch v-if="search" @close="search = false" />

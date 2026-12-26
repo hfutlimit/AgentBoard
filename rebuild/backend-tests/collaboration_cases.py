@@ -19,7 +19,11 @@ def validate_collaboration(api, project, epic, token, outsider, admin):
         "expected_revision_number": 1, "title": "增加验收规范", "content": "修改正文", "change_note": "编辑"
     }, 201)
     post(path + "/revisions", {"expected_revision_number": 1, "content": "过期内容", "change_note": "冲突"}, 409)
-    restored = post(path + "/revisions/restore", {"revision_number": 1, "change_note": "恢复初稿"})
+    same = post(path + "/revisions", {"expected_revision_number": 2, "content": "修改正文", "change_note": "无变化"})
+    assert same["current_revision_number"] == 2
+    post(path + "/revisions/restore", {"revision_number": 1, "expected_revision_number": 1, "change_note": "过期恢复"}, 409)
+    assert read(path)["content"] == "修改正文"
+    restored = post(path + "/revisions/restore", {"revision_number": 1, "expected_revision_number": 2, "change_note": "恢复初稿"})
     assert (restored["title"], restored["content"], restored["current_revision_number"]) == ("服务验收", "初始规格", 3)
     revisions = read(path + "/revisions")
     assert [v["revision_number"] for v in revisions] == [3, 2, 1]

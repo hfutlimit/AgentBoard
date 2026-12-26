@@ -19,6 +19,12 @@ export function offlineOwner() {
     : null
 }
 
+export class QueuedWrite extends Error {
+  constructor(readonly id: number) {
+    super('已保存在离线队列。恢复联网后会依次提交，可在离线操作面板查看进度。')
+  }
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -50,8 +56,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     if (options.signal?.aborted) throw new DOMException('请求已取消', 'AbortError')
     if (!owner || !queueable(path, method, options.body, new Headers(options.headers)))
       throw new Error('此操作需要联网，请恢复网络后提交。')
-    await enqueue(owner, path, method, typeof options.body === 'string' ? options.body : undefined)
-    throw new Error('已保存在离线队列。恢复联网后会依次提交，可在离线操作面板查看进度。')
+    const id = await enqueue(owner, path, method, typeof options.body === 'string' ? options.body : undefined)
+    throw new QueuedWrite(id)
   }
   return request<T>(path, options)
 }
@@ -80,7 +86,7 @@ async function request<T>(path: string, options: RequestInit): Promise<T> {
     }
     throw new ApiError(
       res.status,
-      detail || error.title || `请求失败（HTTP ${res.status}）`,
+      (typeof detail === 'object' ? detail?.message : detail) || error.title || `请求失败（HTTP ${res.status}）`,
       res.headers.get('x-request-id')
     )
   }

@@ -3632,7 +3632,7 @@ export class App implements OnInit, OnDestroy {
     if (!task || task.status === status) return;
     // Story 265：done/blocked 必填 status_reason；其他状态走快速通道
     if (status === 'done' || status === 'blocked') {
-      this.openStatusReasonPicker(task.id, status, () => this.changeTaskStatus(status));
+      this.openStatusReasonPicker(task.id, status);
       return;
     }
     await this.run('状态已更新', () => firstValueFrom(this.api.setTaskStatus(task.id, status)));
@@ -3966,7 +3966,9 @@ export class App implements OnInit, OnDestroy {
     this.selectedTasks.set(allIds);
   }
 
+  readonly bulkStatusErrors = signal<{ task_id: number; error: string }[]>([]);
   clearTaskSelection(): void {
+    this.bulkStatusErrors.set([]);
     this.selectedTasks.set(new Set());
     this.lastSelectedTaskId.set(null);
   }
@@ -3976,28 +3978,34 @@ export class App implements OnInit, OnDestroy {
   }
 
   // Epic 21 Story 21.3: 批量操作进度跟踪
-  async bulkUpdateStatus(newStatus: string): Promise<void> {
+  async bulkUpdateStatus(newStatus: string, reason?: string): Promise<void> {
     const ids = Array.from(this.selectedTasks());
-    if (ids.length === 0) return;
+    if (this.bulkProgress() || !this.bulkLegalStatuses().includes(newStatus)) return;
+    if (this.statusReasonOptions[newStatus] && !reason) {
+      this.openStatusReasonPicker(null, newStatus as Status);
+      return;
+    }
+    this.bulkStatusErrors.set([]);
     
     // 显示进度
     this.bulkProgress.set({ current: 0, total: ids.length, message: `正在更新 0/${ids.length} 个任务…` });
     
     try {
-      const result = await firstValueFrom(this.api.bulkUpdateTasks(ids, { status: newStatus }));
+      const result = await firstValueFrom(this.api.bulkUpdateTasks(ids, { status: newStatus, status_reason: reason }));
       const successCount = result.updated?.length ?? 0;
       const errorCount = result.errors?.length ?? 0;
       
-      // Story 21.3: 失败反馈优化 - 显示具体失败项
       if (errorCount > 0) {
-        const failedIds = result.errors.map((e: any) => e.id || e.task_id).filter(Boolean).slice(0, 3);
-        const failedMsg = failedIds.length > 0 ? `（失败 ID: ${failedIds.join(', ')}${errorCount > 3 ? '…' : ''}）` : '';
-        this.notify(`批量更新完成：${successCount} 成功，${errorCount} 失败${failedMsg}`, 'error');
+        this.notify(`批量更新完成：${successCount} 成功，${errorCount} 失败，已保留失败项`, 'error');
       } else {
         this.notify(`已批量更新 ${successCount} 个任务的状态为「${this.statusLabel(newStatus)}」`);
       }
       this.clearTaskSelection();
       await this.refresh();
+      if (errorCount) {
+        this.selectedTasks.set(new Set(result.errors.map(e => e.task_id)));
+        this.bulkStatusErrors.set(result.errors);
+      }
     } catch (error) {
       // Epic 21 Story 21.4: 离线队列重放时的错误处理
       const errorMsg = error instanceof Error ? error.message : String(error);
@@ -5006,7 +5014,7 @@ export class App implements OnInit, OnDestroy {
     if (!task || task.status === status) return;
     // Story 265：done/blocked 拖入必填 status_reason
     if (status === 'done' || status === 'blocked') {
-      this.openStatusReasonPicker(taskId, status, () => this.onKanbanDrop(event, status));
+      this.openStatusReasonPicker(taskId, status);
       return;
     }
     try {
@@ -5199,11 +5207,11 @@ export class App implements OnInit, OnDestroy {
   // 仅展示合法的目标状态，调用既有 setTaskStatus 端点，零后端契约变更。
   // Story 265：5 状态机（设计评审段已下线）
   readonly statusTransitions: Record<string, string[]> = {
-    todo: ['in_progress', 'done', 'blocked'],
-    in_progress: ['in_review', 'todo', 'done', 'blocked'],
+    todo: ['in_progress', 'blocked'],
+    in_progress: ['in_review', 'todo', 'blocked'],
     in_review: ['done', 'in_progress', 'blocked'],
     done: ['in_progress', 'blocked'],
-    blocked: ['todo', 'in_progress', 'in_review'],
+    blocked: ['todo', 'in_progress', 'in_review', 'done'],
   };
   readonly statusMenuTaskId = signal<number | null>(null);
   readonly statusMenuPos = signal<{ x: number; y: number } | null>(null);
@@ -5211,7 +5219,6 @@ export class App implements OnInit, OnDestroy {
   readonly statusReasonPickerOpen = signal(false);
   readonly statusReasonPickerTarget = signal<Status | null>(null);
   readonly statusReasonPickerTaskId = signal<number | null>(null);
-  readonly statusReasonPickerOnConfirm = signal<(() => void) | null>(null);
   readonly statusReasonOptions: Record<string, { value: string; label: string }[]> = {
     done: [
       { value: 'completed', label: 'Completed（已完成）' },
@@ -5236,7 +5243,7 @@ export class App implements OnInit, OnDestroy {
     const ids = this.selectedTasks();
     if (ids.size === 0) return [];
     const selected = this.tasks().filter((t) => ids.has(t.id));
-    if (selected.length === 0) return [];
+    if (selected.length !== ids.size) return [];
     let common: string[] | null = null;
     for (const t of selected) {
       const next = this.statusTransitions[t.status] || [];
@@ -5269,7 +5276,7 @@ export class App implements OnInit, OnDestroy {
     if (task.status === target) return;
     // Story 265：done/blocked 必填 status_reason，弹 picker
     if (target === 'done' || target === 'blocked') {
-      this.openStatusReasonPicker(task.id, target, () => this.quickSetStatus(task, target));
+      this.openStatusReasonPicker(task.id, target);
       return;
     }
     try {
@@ -5282,23 +5289,25 @@ export class App implements OnInit, OnDestroy {
   }
 
   // Story 265：打开状态原因 picker（done/blocked 必填）
-  openStatusReasonPicker(taskId: number, target: Status, onConfirm: () => void): void {
+  openStatusReasonPicker(taskId: number | null, target: Status): void {
     this.statusReasonPickerTaskId.set(taskId);
     this.statusReasonPickerTarget.set(target);
-    this.statusReasonPickerOnConfirm.set(onConfirm);
     this.statusReasonPickerOpen.set(true);
   }
   closeStatusReasonPicker(): void {
     this.statusReasonPickerOpen.set(false);
     this.statusReasonPickerTaskId.set(null);
     this.statusReasonPickerTarget.set(null);
-    this.statusReasonPickerOnConfirm.set(null);
   }
   async confirmStatusReason(reason: string): Promise<void> {
     const taskId = this.statusReasonPickerTaskId();
     const target = this.statusReasonPickerTarget();
-    if (taskId == null || !target) return;
+    if (!target) return;
     this.closeStatusReasonPicker();
+    if (taskId == null) {
+      await this.bulkUpdateStatus(target, reason);
+      return;
+    }
     try {
       await firstValueFrom(this.api.setTaskStatus(taskId, target, reason));
       this.tasks.update((list) => list.map((t) => (t.id === taskId ? { ...t, status: target } : t)));

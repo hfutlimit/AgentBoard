@@ -82,6 +82,24 @@ def run(dll: Path | None, remote: str | None = None):
             defaults = api("GET", f"/api/stories/{default_story}/tasks", token=token)["items"]
             assert [task["type"] for task in defaults] == ["design", "dev"]
             assert defaults[0]["ready"] and not defaults[1]["ready"]
+            for row in defaults:
+                api("PATCH", f"/api/tasks/{row['id']}", {"assignee_id": owner["id"], "due_date": "2026-05-06"}, token)
+            cards = f"/api/projects/{project}/kanban-cards?include_all=true"
+            details = {t["id"]: t for t in api("GET", cards, token=token)}
+            assert details[defaults[1]["id"]]["assignee"] == "owner"
+            assert details[defaults[1]["id"]]["blocked_by"][0]["task_id"] == defaults[0]["id"]
+            api("GET", cards, token=other["token"], expected=403)
+            queues = "/api/work-items/tasks?day=2026-05-06&queue="
+            assert api("GET", queues + "mine&limit=1", token=token)["total"] == 2
+            assert api("GET", queues + "mine", token=other["token"])["total"] == 0
+            assert api("GET", queues + "ready", token=token)["items"][0]["id"] == defaults[0]["id"]
+            assert api("GET", queues + "waiting", token=token)["items"][0]["blocked_by"][0]["task_id"] == defaults[0]["id"]
+            counts = api("GET", "/api/work-items/today-counts?day=2026-05-06", token=token)
+            assert counts == {"due": 2, "overdue": 0, "waiting": 1, "ready": 1, "reviewer": 0}
+            assert api("GET", "/api/work-items/today-counts?day=2026-05-07", token=token)["overdue"] == 2
+            assert api("GET", "/api/work-items/today-counts?day=2026-05-07", token=other["token"])["overdue"] == 0
+            for row in defaults:
+                api("PATCH", f"/api/tasks/{row['id']}", {"assignee_id": None, "due_date": None}, token)
             story = api("POST", f"/api/epics/{epic}/stories", {"title": "验收故事", "needs_design": False}, token, 201)["id"]
             assert any(s["id"] == story for s in api("GET", f"/api/epics/{epic}/stories", token=token))
             sprint = api("POST", f"/api/projects/{project}/sprints", {"title": "第一个迭代"}, token, 201)["id"]

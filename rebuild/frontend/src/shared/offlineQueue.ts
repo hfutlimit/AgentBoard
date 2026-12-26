@@ -19,7 +19,21 @@ const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastCh
 function changed() {
   window.dispatchEvent(new Event(eventName))
 }
-channel?.addEventListener('message', changed)
+type Receipt = Pick<OfflineWrite, 'owner' | 'id' | 'path' | 'method'>
+const delivered = new Set<(value: Receipt) => void>()
+function publishReceipt(receipt: Receipt) {
+  for (const listener of delivered) listener(receipt)
+}
+export function onDelivered(listener: (value: Receipt) => void) {
+  delivered.add(listener)
+  return () => {
+    delivered.delete(listener)
+  }
+}
+channel?.addEventListener('message', (event) => {
+  if (event.data?.receipt) publishReceipt(event.data.receipt)
+  else changed()
+})
 function notify() {
   changed()
   channel?.postMessage(null)
@@ -125,12 +139,12 @@ async function transact<T>(
 }
 export const listQueue = (owner: string) => transact(owner, 'readonly', (rows) => rows)
 export async function enqueue(owner: string, path: string, method: string, body?: string) {
-  await transact(owner, 'readwrite', (rows, s) => {
+  const request = await transact(owner, 'readwrite', (rows, s) => {
     // Each user action gets its own ID. Equal payloads separated by
     // another edit (A -> B -> A) and identical comments are distinct writes.
     if (rows.length >= 50) throw new Error('此账户已有 50 项待处理操作，请先处理队列。')
     const now = Date.now()
-    s.add({
+    return s.add({
       owner,
       path,
       method,
@@ -142,6 +156,7 @@ export async function enqueue(owner: string, path: string, method: string, body?
     } satisfies StoredWrite)
   })
   notify()
+  return Number(request.result)
 }
 async function lease(owner: string) {
   const entry = await transact(owner, 'readwrite', (rows, s) => {
@@ -228,6 +243,10 @@ export async function flushQueue(owner: string, stillOwner: () => boolean, send:
           break
         }
         await settle(row, 'done')
+        const { path, method, id } = row
+        const receipt = { owner, path, method, id }
+        publishReceipt(receipt)
+        channel?.postMessage({ receipt })
         count++
       } catch (e) {
         const status = e && typeof e === 'object' && 'status' in e ? Number(e.status) : 0

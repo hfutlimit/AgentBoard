@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
-import { useRouter, onBeforeRouteLeave } from 'vue-router'
-import { api, ApiError, profile } from '../api'
+import { computed, watch, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
+import { onDelivered, observeQueue, listQueue } from '../shared/offlineQueue'
+import { api, ApiError, offlineOwner, profile, QueuedWrite } from '../api'
 import MarkdownText from '../shared/MarkdownText.vue'
 import { useLegacyDocumentAnchors } from '../legacyRoutes'
 import DocumentReader from './DocumentReader.vue'
@@ -50,7 +51,7 @@ const next: Record<string, string[]> = {
   approved: ['draft'],
   cancelled: []
 }
-const drafts = useDocumentDrafts(props.id, profile.value?.id ?? 0, editing, () => ({
+const drafts = useDocumentDrafts(props.id, profile.value!.id, editing, () => ({
   revision: baseRevision.value,
   title: title.value,
   body: body.value,
@@ -58,6 +59,7 @@ const drafts = useDocumentDrafts(props.id, profile.value?.id ?? 0, editing, () =
 }))
 function edit(draft?: DocumentDraft) {
   if (!doc.value) return
+  original.value = { title: doc.value.title, body: doc.value.content }
   title.value = draft?.title ?? doc.value.title
   body.value = draft?.body ?? doc.value.content
   note.value = draft?.note ?? ''
@@ -91,15 +93,29 @@ function deleteDraft(key: string) {
   if (confirm('丢弃这份本机草稿？')) drafts.remove(key)
 }
 onBeforeRouteLeave(() => drafts.flush() || confirm('草稿尚未写入本机，仍要离开？'))
+const original = ref({ title: '', body: '' })
+const changed = computed(
+  () => title.value.trim() !== original.value.title || body.value !== original.value.body
+)
+function noteToComment() {
+  if (reply.value && !confirm('替换评论框中尚未发表的内容？')) return
+  reply.value = note.value
+  editing.value = false
+  drafts.remove()
+  switchTab('评论')
+}
 async function save() {
+  if (!changed.value || conflict.value) return
   await act.run(async () => {
     try {
-      await write(path + '/revisions', 'POST', {
+      const saved = await write<LibraryItem>(path + '/revisions', 'POST', {
         expected_revision_number: baseRevision.value,
         title: title.value.trim(),
         content: body.value,
         change_note: note.value.trim()
       })
+      if (saved.current_revision_number === baseRevision.value) throw Error('尚未修改内容')
+      act.feedback.value = '已保存第 ' + saved.current_revision_number + ' 版'
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409) {
         conflict.value = await api<LibraryItem>(path)
@@ -110,7 +126,7 @@ async function save() {
     drafts.remove()
     editing.value = false
     await load()
-  }, '已保存新版本')
+  })
 }
 async function change(status: string) {
   await act.run(async () => {
@@ -128,32 +144,67 @@ async function remove() {
       await router.push({ path: props.base, query: router.currentRoute.value.query })
     })
 }
+const queuedComments = ref<number[]>([])
+async function pendingComments() {
+  const owner = offlineOwner()
+  if (!owner) return
+  try {
+    const rows = await listQueue(owner)
+    if (offlineOwner() === owner)
+      queuedComments.value = rows
+        .filter((row) => row.path === path + '/comments' && row.method === 'POST')
+        .map((row) => row.id)
+  } catch {
+    /* The queue panel reports unavailable storage. */
+  }
+}
+onMounted(pendingComments)
+onUnmounted(observeQueue(pendingComments))
+onUnmounted(
+  onDelivered((receipt) => {
+    if (receipt.owner !== offlineOwner() || receipt.path !== path + '/comments') return
+    if (queuedComments.value.includes(receipt.id)) {
+      queuedComments.value = queuedComments.value.filter((id) => id !== receipt.id)
+      act.feedback.value = '评论已发表'
+    }
+    if (tab.value === '评论') void comments.load()
+  })
+)
 function modifyComment(id?: number, remove = false) {
   if (remove && !confirm('删除这条评论？')) return
-  void act.run(
-    async () => {
+  void act.run(async () => {
+    const input = id ? commentBody : reply
+    const sent = input.value
+    try {
       await write(
         id ? '/api/document-comments/' + id : path + '/comments',
         remove ? 'DELETE' : id ? 'PATCH' : 'POST',
-        remove
-          ? undefined
-          : {
-              content: (id ? commentBody.value : reply.value).trim(),
-              author: profile.value?.username
-            }
+        remove ? undefined : { content: sent.trim(), author: profile.value?.username }
       )
-      editingComment.value = 0
-      reply.value = ''
-      await comments.load()
-    },
-    remove ? '已删除评论' : '已保存评论'
-  )
+    } catch (error) {
+      if (id || !(error instanceof QueuedWrite)) throw error
+      if (!queuedComments.value.includes(error.id)) queuedComments.value.push(error.id)
+      if (input.value === sent) input.value = ''
+      return
+    }
+    if (!remove && input.value === sent) input.value = ''
+    editingComment.value = 0
+    act.feedback.value = remove ? '已删除评论' : '已保存评论'
+    await comments.load()
+  })
 }
 function switchTab(t: string) {
   tab.value = t
   if (t === '评论') void comments.load()
 }
 useLegacyDocumentAnchors(() => !!doc.value && !editing.value, switchTab)
+const route = useRoute()
+watch([doc, () => route.query.resume, drafts.available], () => {
+  if (!doc.value || route.query.resume !== '1' || !drafts.available.value.length) return
+  if (!editing.value) edit(drafts.available.value[0])
+  const { resume, ...query } = route.query
+  void router.replace({ query })
+})
 onMounted(load)
 </script>
 <template>
@@ -204,6 +255,7 @@ onMounted(load)
             @click="
               () => {
                 if (!conflict) return
+                original = { title: conflict.title, body: conflict.content }
                 baseRevision = conflict.current_revision_number ?? 0
                 conflict = undefined
               }
@@ -246,10 +298,14 @@ onMounted(load)
           修改说明
           <input v-model.trim="note" required maxlength="500" />
         </label>
+        <p v-if="!changed && !conflict" class="meta">
+          尚未修改内容，标题或正文变化后才能保存新版本。
+          <button v-if="note" type="button" @click="noteToComment">将说明转为评论</button>
+        </p>
         <div class="actions">
           <button
             class="button primary"
-            :disabled="act.pending.value || imageBusy || !!conflict || !note || !title"
+            :disabled="act.pending.value || imageBusy || !!conflict || !note || !title || !changed"
           >
             保存新版本
           </button>
@@ -288,6 +344,9 @@ onMounted(load)
         </template>
         <template v-else-if="tab === '评论'">
           <h2 id="document-comments-start">评论</h2>
+          <p v-if="queuedComments.length" class="meta" role="status">
+            {{ queuedComments.length }} 条评论待同步，请勿重复提交。
+          </p>
           <p v-if="comments.loading.value" class="meta">正在加载评论…</p>
           <p v-else-if="comments.error.value" class="error">{{ comments.error.value }}</p>
           <p v-else-if="!comments.data.value?.length" class="empty">暂无评论。</p>

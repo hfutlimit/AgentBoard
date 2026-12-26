@@ -1029,6 +1029,14 @@
                     <button class="btn danger" (click)="showBulkActionPanel('delete')">批量删除</button>
                   </div>
                 </div>
+                @if (bulkStatusErrors().length) {
+                  <details open role="alert">
+                    <summary>{{ bulkStatusErrors().length }} 个任务未更新</summary>
+                    @for (failure of bulkStatusErrors(); track failure.task_id) {
+                      <div>#{{ failure.task_id }} · {{ failure.error }}</div>
+                    }
+                  </details>
+                }
                 @if (bulkActionTarget() === 'status') {
                   <div class="bulk-panel">
                     @if (bulkLegalStatuses().length > 0) {

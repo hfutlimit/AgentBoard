@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useToday } from '../home/queues'
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { GripVertical, MoveRight } from 'lucide-vue-next'
@@ -13,7 +14,8 @@ import {
   write,
   type WorkItem
 } from './board'
-const props = defineProps<{ rows: WorkItem[]; project: number }>()
+const props = defineProps<{ rows: WorkItem[]; project: number; members: Record<string, string> }>()
+const day = useToday()
 const emit = defineEmits<{ changed: [ids: number[], patch: Partial<WorkItem>] }>()
 const route = useRoute(),
   phase = Object.keys(transitions),
@@ -169,6 +171,25 @@ function detail(id: number) {
             <GripVertical :size="15" aria-hidden="true" />
           </div>
           <RouterLink :to="detail(row.id)">{{ row.title }}</RouterLink>
+          <div class="task-info">
+            <small>{{
+              row.assignee_id ? members[row.assignee_id] || '成员 #' + row.assignee_id : '未指派'
+            }}</small>
+            <small
+              v-if="row.due_date"
+              :class="{ late: row.status !== 'done' && row.due_date.slice(0, 10) < day }"
+            >
+              {{ row.status !== 'done' && row.due_date.slice(0, 10) < day ? '逾期 · ' : '截止 '
+              }}{{ row.due_date.slice(0, 10) }}
+            </small>
+          </div>
+          <RouterLink
+            v-for="pre in row.blocked_by"
+            :key="pre.task_id"
+            class="prerequisite"
+            :to="detail(pre.task_id)"
+            >等待 #{{ pre.task_id }} {{ pre.title }} ↗</RouterLink
+          >
           <footer>
             <small>{{ priorities[row.priority || 'medium'] }}优先级</small>
             <button :aria-label="'流转 ' + row.title" :disabled="busy" @click="open(row)">
@@ -183,10 +204,30 @@ function detail(id: number) {
   </section>
 </template>
 <style scoped>
+.task-info {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem;
+  color: var(--muted);
+}
+.task-info .late {
+  color: var(--text);
+  border-bottom: 2px solid #d17039;
+}
+.task-board .prerequisite {
+  display: block;
+  padding: 0.4rem;
+  background: var(--accent-soft);
+  font-size: 0.82rem;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
 .task-board .notice {
   margin: 0;
-  padding: .4rem .65rem;
-  font-size: .82rem;
+  padding: 0.4rem 0.65rem;
+  font-size: 0.82rem;
 }
 .task-board {
   display: grid;

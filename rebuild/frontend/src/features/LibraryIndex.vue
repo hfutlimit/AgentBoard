@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { FileText, MessageSquare, Search, LayoutGrid, List } from 'lucide-vue-next'
 import { profile } from '../api'
 import FolderBrowser from './FolderBrowser.vue'
@@ -48,6 +48,13 @@ const folderId = computed(() =>
   docs.value && activeProject.value ? Number(folder.value) || undefined : undefined
 )
 const creating = ref(false)
+const router = useRouter()
+watch(() => route.query.create, value => {
+  if (value !== '1') return
+  creating.value = true
+  const { create, ...query } = route.query
+  void router.replace({ query })
+}, { immediate: true })
 const options = useResource((signal) =>
   allOptions<ProjectChoice>('/api/projects/center', signal, { scope: 'all' })
 )

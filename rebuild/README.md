@@ -47,6 +47,13 @@ docker compose -f rebuild/compose.yaml start
 - **人工协作和管理**包含需求提案、澄清、工单、通知、账号设置、项目成员权限、API 密钥、管理后台和审计日志。
 - **运行监控**以请求编号关联结构化日志与最近请求，展示累计请求、5xx、平均延迟和近期 P95。管理员可以使用 OpenMetrics 端点采集直方图。各项指标的窗口、持久性与采集方法见 [数据与运行观测](backend/STORAGE.md)。
 
+## 日常操作
+
+- **今日待办**按浏览器本地日期计算。已逾期、今天到期、可以开始和我的受阻只统计指派给自己的未完成任务。待我评审按评审人统计。各组可以重叠，数量不能相加作为任务总数。选择分组后可在首页调整状态或截止日期，点击“查看全部”进入同一范围的完整列表。
+- **快捷操作**使用 Ctrl+K 或 ⌘K，可以新建任务、文档或提案，恢复本机草稿，跳转至逾期任务、待我评审和最近项目。新建任务优先使用当前项目，其他页面先选择项目。
+- **草稿**保存在当前浏览器，按账号分开。新建文档和任务可暂时关闭，重新进入后恢复。选择“丢弃草稿”会清空该份本机内容。手机上可展开排期与指派，底部保留保存入口。
+- **版本恢复**会检查打开历史时的文档版本。若有新版本，先核对差异，再确认恢复。调用新版 `POST /api/documents/{id}/revisions/restore` 时需同时传入目标 `revision_number`、当前 `expected_revision_number` 和 `change_note`。已有客户端应同步升级。标题和正文均未变更时，保存修订返回现有文档和 HTTP 200。
+
 ## 代码入口
 
 | 路径 | 职责 |
@@ -66,6 +73,18 @@ docker compose -f rebuild/compose.yaml start
 新版已在 Linux Docker 容器中执行本地联调，包括桌面和手机浏览器、数据卷重建恢复、日志和 OpenMetrics，以及向本地接收器投递带签名的 Webhook。真实 COS 上传、生产负载以及全量业务等价性仍待独立验收。数据库兼容、备份和迁移边界见[存储说明](backend/STORAGE.md)。
 
 早期构建的 NuGet 还原日志中，复用的 .NET 依赖出现了 NU1903 高危提示，涉及 Microsoft.OpenApi、SQLitePCLRaw 和加密组件。这些共享依赖的升级与回归尚待处理。
+
+## 复跑本地浏览器回归
+
+准备好 Vue 构建产物、Debug 版后端和 Python 的 `httpx`、`playwright` 及 Chromium 后，在仓库根目录执行。脚本以临时端口和独立 SQLite 数据库启动本地服务，关闭时停止该进程。截图及结果保存在 `tmp/workspace-ux/` 下对应的运行目录。
+
+```powershell
+npm --prefix rebuild/frontend ci
+npm --prefix rebuild/frontend run build
+npm --prefix rebuild/frontend test
+dotnet build rebuild/backend
+python -B rebuild/backend-tests/workspace_ux.py
+```
 
 ## 复跑 Docker 验收
 

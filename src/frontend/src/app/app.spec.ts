@@ -23,6 +23,24 @@ describe('App', () => {
     }).compileComponents();
   });
 
+  it('validates bulk status and retains only unsuccessful tasks after a reason is chosen', async () => {
+    const app = TestBed.createComponent(App).componentInstance;
+    const bulk = vi.fn(() => of({ updated: [{ task_id: 1 }], errors: [{ task_id: 2, error: '状态已变化' }] }));
+    Object.assign(TestBed.inject(ApiService), { bulkUpdateTasks: bulk });
+    vi.spyOn(app, 'refresh').mockResolvedValue(undefined);
+    app.tasks.set([{ id: 1, status: 'todo' }, { id: 2, status: 'in_progress' }] as Task[]);
+    app.selectedTasks.set(new Set([1, 2]));
+    expect(app.bulkLegalStatuses()).toEqual(['blocked']);
+    await app.bulkUpdateStatus('done');
+    await app.bulkUpdateStatus('blocked');
+    expect(bulk).not.toHaveBeenCalled();
+    expect(app.statusReasonPickerOpen()).toBe(true);
+    await app.confirmStatusReason('duplicate');
+    expect(bulk).toHaveBeenCalledWith([1, 2], { status: 'blocked', status_reason: 'duplicate' });
+    expect([...app.selectedTasks()]).toEqual([2]);
+    expect(app.bulkStatusErrors()[0].error).toEqual('状态已变化');
+  });
+
   it('should create the app', () => {
     const fixture = TestBed.createComponent(App);
     const app = fixture.componentInstance;

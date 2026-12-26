@@ -138,7 +138,7 @@ def run_flows(client, password, suffix):
         call("文档修订","POST",url+"/revisions",save)
         call("拒绝过期修订","POST",url+"/revisions",{**save,"content":"过期内容"})
         call("文档历史","GET",url+"/revisions",project=lambda b:sorted(r["revision_number"] for r in (b["items"] if isinstance(b,dict) else b)))
-        call("恢复修订","POST",url+"/revisions/restore",{"revision_number":1,"change_note":"恢复初稿"})
+        call("恢复修订","POST",url+"/revisions/restore",{"revision_number":1,"expected_revision_number":2,"change_note":"恢复初稿"})
         call("恢复后回读","GET",url,project=fields("content","title"))
         c=call("文档评论","POST",url+"/comments",{"content":"请复核发布步骤","author":owner_name})["id"]
         call("修改文档评论","PATCH",f"/api/document-comments/{c}",{"content":"已复核","author":owner_name},fields("content"))

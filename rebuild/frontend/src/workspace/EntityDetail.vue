@@ -44,6 +44,12 @@ const edit = ref(false),
   hasMore = ref(false)
 const revision = ref(0),
   completePrompt = ref(false)
+watch(() => router.currentRoute.value.query.create, value => {
+  if (props.kind !== 'stories' || value !== '1') return
+  create.value = true
+  const { create: _, ...query } = router.currentRoute.value.query
+  void router.replace({ query })
+}, { immediate:true })
 if (window.history.state?.editWorkItem) {
   edit.value = true
   window.history.replaceState({ ...window.history.state, editWorkItem: false }, '')
@@ -106,9 +112,11 @@ const parent = computed(() => {
   }
 })
 const sourcePath = window.history.state?.boardReturn
+const indexReturn = window.history.state?.indexReturn
 const returnPath =
   typeof sourcePath === 'string' &&
   (sourcePath.startsWith('/project/' + props.project + '/') ||
+    /^\/(?:tasks|bugs|epics|stories)?(?:\?|$)/.test(sourcePath) ||
     (window.history.state?.contextProject === props.project &&
       /^\/(story|sprint|epic)\/\d+(?:\?|$)/.test(sourcePath)))
     ? sourcePath
@@ -253,7 +261,7 @@ function deleteComment(id: number) {
 <template>
   <section class="wcontent">
     <div class="head">
-      <RouterLink class="back" :to="returnPath || parent.path">
+      <RouterLink class="back" :to="returnPath && indexReturn ? { ...router.resolve(returnPath), state: { indexReturn } } : returnPath || parent.path">
         <ArrowLeft :size="15" />
         {{ returnPath ? '返回来源列表' : parent.name }}
       </RouterLink>

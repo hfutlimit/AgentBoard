@@ -403,7 +403,7 @@ onUnmounted(() => window.removeEventListener('keydown', keys))
       <input type="checkbox" :checked="allSelected" @change="selectPage" />
       选择本页 {{ visible.length }} 项
     </label>
-    <TaskKanban v-if="kanban" :rows="filtered" :project="project" @changed="apply" />
+    <TaskKanban :members="memberNames" v-if="kanban" :rows="filtered" :project="project" @changed="apply" />
     <div v-else-if="visible.length" class="work-rows">
       <section v-for="[group, groupRows] in groups" :key="group">
         <h4 v-if="group">
@@ -452,6 +452,10 @@ onUnmounted(() => window.removeEventListener('keydown', keys))
             <span :class="['status', row.status]">{{ label(row.status) }}</span>
             <ChevronRight aria-hidden="true" :size="15" />
           </RouterLink>
+          <div v-if="row.blocked_by?.length" class="waiting-links">
+            <RouterLink v-for="pre in row.blocked_by" :key="pre.task_id"
+              :to="detail(pre.task_id)">等待 #{{ pre.task_id }} {{ pre.title }} ↗</RouterLink>
+          </div>
         </div>
       </section>
     </div>

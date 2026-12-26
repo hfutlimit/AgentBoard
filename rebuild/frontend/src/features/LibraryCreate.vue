@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { useCreationDraft } from '../shared/useCreationDraft'
+import { profile, QueuedWrite } from '../api'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { documentTypes, label, useAction, write } from './support'
 import type { LibraryItem, ProjectChoice } from './support'
@@ -22,6 +24,30 @@ const projectId = ref(props.project || props.selectedProject || 0),
 const docs = computed(() => props.kind === 'documents'),
   noun = computed(() => (docs.value ? '文档' : '提案'))
 const act = useAction()
+const lastKey = 'ab:last-new:' + profile.value!.id + ':' + props.kind
+if (!projectId.value) {
+  try {
+    projectId.value = Number(localStorage.getItem(lastKey)) || 0
+  } catch {
+    /* optional */
+  }
+}
+watch(projectId, (id) => {
+  if (!props.project && !props.selectedProject) {
+    try {
+      localStorage.setItem(lastKey, String(id))
+    } catch {
+      /* optional */
+    }
+  }
+})
+const { notice, failed, discard, finish } = useCreationDraft(
+  () => props.kind + ':' + projectId.value,
+  { title, content, newType }
+)
+function close() {
+  if (!failed.value || confirm('草稿无法保存，仍然离开？')) emit('close')
+}
 async function create() {
   await act.run(async () => {
     const payload = {
@@ -35,7 +61,16 @@ async function create() {
           }
         : {})
     }
-    const item = await write<LibraryItem>('/api/' + props.kind, 'POST', payload)
+    let item: LibraryItem
+    try {
+      item = await write<LibraryItem>('/api/' + props.kind, 'POST', payload)
+    } catch (error) {
+      if (!(error instanceof QueuedWrite)) throw error
+      finish()
+      emit('close')
+      return
+    }
+    finish()
     await router.push({ path: props.base + '/' + item.id, query: route.query })
   })
 }
@@ -63,11 +98,17 @@ async function create() {
       {{ docs ? '正文' : '需求描述' }}
       <textarea v-model="content" rows="6" />
     </label>
+    <div v-if="notice" class="actions">
+      <small :class="failed ? 'error' : 'meta'">{{ notice }}</small>
+      <button type="button" :disabled="act.pending.value" @click="discard">丢弃草稿</button>
+    </div>
     <div class="actions">
       <button class="button primary" :disabled="!projectId || !title || act.pending.value">
         创建{{ noun }}
       </button>
-      <button type="button" class="button" @click="emit('close')">取消</button>
+      <button type="button" class="button" :disabled="act.pending.value" @click="close">
+        暂时关闭
+      </button>
     </div>
     <p v-if="act.error.value" class="error" role="alert">{{ act.error.value }}</p>
   </form>

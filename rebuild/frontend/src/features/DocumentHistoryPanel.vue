@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { api, ApiError } from '../api'
 import MarkdownText from '../shared/MarkdownText.vue'
 import RevisionCompare from './RevisionCompare.vue'
 import { getSnapshot } from './revisions'
@@ -14,6 +15,8 @@ const page = ref(0),
   viewing = ref(0),
   comparing = ref(0),
   restoring = ref(0),
+  expected = ref(0),
+  latest = ref(0),
   reason = ref('')
 const versions = useResource((signal) =>
   list<RevisionSummary>(
@@ -29,6 +32,7 @@ watch(
   () => {
     viewing.value = 0
     restoring.value = 0
+    latest.value = 0
     void versions.load()
   },
   { immediate: true }
@@ -39,18 +43,33 @@ function view(number: number) {
 }
 function beginRestore(number: number) {
   restoring.value = number
+  expected.value = props.current
+  latest.value = 0
   reason.value = ''
 }
 function restore() {
+  if (latest.value > expected.value) return
   void act.run(async () => {
-    await write(path.value + '/restore', 'POST', {
-      revision_number: restoring.value,
-      change_note: reason.value.trim()
-    })
+    try {
+      await write(path.value + '/restore', 'POST', {
+        revision_number: restoring.value,
+        expected_revision_number: expected.value,
+        change_note: reason.value.trim()
+      })
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 409) throw error
+      const doc = await api<{ current_revision_number: number }>(
+        '/api/documents/' + props.documentId
+      )
+      latest.value = doc.current_revision_number
+      comparing.value = expected.value
+      return
+    }
+    act.feedback.value = '已恢复为一个新版本'
     restoring.value = 0
     page.value = 0
     emit('changed')
-  }, '已恢复为一个新版本')
+  })
 }
 </script>
 <template>
@@ -104,7 +123,14 @@ function restore() {
         <input v-model.trim="reason" required maxlength="500" />
       </label>
       <div class="actions">
-        <button class="button primary" :disabled="!reason || act.pending.value">确认恢复</button>
+        <template v-if="latest > expected">
+          <p role="alert">文档已更新至第 {{ latest }} 版，本次未恢复。核对后再确认。</p>
+          <button type="button" @click="comparing = expected">查看新增差异</button>
+          <button type="button" @click="expected = latest">已核对第 {{ latest }} 版</button>
+        </template>
+        <button v-else class="button primary" :disabled="!reason || act.pending.value">
+          确认恢复
+        </button>
         <button class="button" type="button" @click="restoring = 0">取消</button>
       </div>
     </form>
@@ -123,7 +149,7 @@ function restore() {
   <RevisionCompare
     v-if="comparing"
     :document-id="documentId"
-    :current="current"
+    :current="latest || current"
     :initial="comparing"
     @close="comparing = 0"
   />

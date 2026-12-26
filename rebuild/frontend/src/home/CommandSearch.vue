@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { recentProjects } from './projectPreferences'
+import { useRoute, useRouter } from 'vue-router'
 import { ArrowDownLeft, Search, X } from 'lucide-vue-next'
 import { api, profile } from '../api'
 
@@ -52,18 +53,87 @@ const failed = ref(''),
   hits = ref<Hit[]>([]),
   retry = ref(0),
   active = ref(0)
-const rows = computed(() =>
-  query.value.trim()
-    ? hits.value.map((h) => ({
-        label: h.title || h.name || '#' + h.id,
-        hint: kind.value.label + ' #' + h.id,
-        path: kind.value.path(h)
-      }))
-    : [...destinations, ...(profile.value?.is_admin ? [['运行监控', '/operations']] : [])].map(
-        ([label, path]) => ({ label, path, hint: '前往' })
-      )
-)
-onMounted(() => dialog.value?.showModal())
+const route = useRoute()
+const project = computed(() => Number(route.path.match(/^\/project\/(\d+)/)?.[1]) || undefined)
+const recent = ref<Hit[]>([])
+const choosing = ref(false)
+function recentDraft() {
+  const prefix = 'agentboard.document-draft.' + profile.value?.id + '.'
+  let latest: { path: string; label: string; hint: string; time: number } | undefined
+  try {
+    for (const key of Object.keys(localStorage)) {
+      const edit = key.startsWith(prefix)
+      if (!edit && !key.startsWith('ab:new:' + profile.value?.id + ':')) continue
+      try {
+        const entry = JSON.parse(localStorage.getItem(key) || 'null')
+        if (!entry) continue
+        const time = edit ? Date.parse(entry.saved) : Number(entry.saved)
+        if (!time || (latest && latest.time >= time)) continue
+        const id = Number(edit ? key.slice(prefix.length).split('.')[0] : key.split(':')[4])
+        const kind = key.split(':')[3]
+        let path = '/documents/' + id + '?resume=1'
+        if (!edit) {
+          if (kind === 'tasks') {
+            const story = key.match(/stories\/(\d+)\/tasks/)
+            path = '/project/' + id + (story ? '/stories/' + story[1] : '/backlog') + '?create=1'
+          } else if (kind === 'documents' || kind === 'proposals') {
+            path = (id ? '/project/' + id : '') + '/' + kind + '?create=1'
+          } else continue
+        }
+        latest = {
+          path,
+          label: '继续上次草稿',
+          hint: entry.title || entry.data?.title || '未命名',
+          time
+        }
+      } catch {
+        /* Ignore malformed records. */
+      }
+    }
+  } catch {
+    /* Local storage is optional. */
+  }
+  return latest
+}
+const draft = recentDraft()
+const rows = computed(() => {
+  const q = query.value.trim()
+  const root = project.value ? '/project/' + project.value : ''
+  const commands = [
+    ['新建任务', root ? root + '/backlog?create=1' : 'choose-project'],
+    ['新建文档', root + '/documents?create=1'],
+    ['新建需求提案', root + '/proposals?create=1'],
+    ['我的逾期任务', '/tasks?queue=overdue'],
+    ['待我评审', '/tasks?queue=reviewer']
+  ].map(([label, path]) => ({ label, path, hint: '操作' }))
+  if (draft) commands.unshift(draft)
+  const matches = hits.value.map((h) => ({
+    label: h.title || h.name || '#' + h.id,
+    hint: kind.value.label + ' #' + h.id,
+    path: choosing.value ? '/project/' + h.id + '/backlog?create=1' : kind.value.path(h)
+  }))
+  if (choosing.value) return matches
+  const shortcuts = commands.filter((c) => c.label.includes(q))
+  if (q) return [...shortcuts, ...matches]
+  return [
+    ...shortcuts,
+    ...recent.value.map((p) => ({
+      label: p.name || '#' + p.id,
+      path: '/project/' + p.id + '/overview',
+      hint: '最近项目'
+    })),
+    ...[...destinations, ...(profile.value?.is_admin ? [['运行监控', '/operations']] : [])].map(
+      ([label, path]) => ({ label, path, hint: '前往' })
+    )
+  ]
+})
+onMounted(async () => {
+  dialog.value?.showModal()
+  const results = await Promise.all(
+    recentProjects.value.map((id) => api<Hit>('/api/projects/' + id).catch(() => null))
+  )
+  recent.value = results.filter((hit): hit is Hit => !!hit)
+})
 watch([query, kind, retry], ([value, scope], _, cleanup) => {
   const q = value.trim(),
     controller = new AbortController()
@@ -71,7 +141,7 @@ watch([query, kind, retry], ([value, scope], _, cleanup) => {
   failed.value = ''
   loading.value = !!q
   active.value = 0
-  if (!q) return
+  if (!q && !choosing.value) return
   const timer = window.setTimeout(async () => {
     try {
       const params = new URLSearchParams({ q, limit: '20' })
@@ -92,9 +162,23 @@ watch([query, kind, retry], ([value, scope], _, cleanup) => {
     controller.abort()
   })
 })
+function showCommands() {
+  choosing.value = false
+  kind.value = scopes[0]
+  query.value = ''
+  dialog.value?.querySelector('input')?.focus()
+}
 function go(index: number) {
   const row = rows.value[index]
   if (!row) return
+  if (row.path === 'choose-project') {
+    choosing.value = true
+    query.value = ''
+    kind.value = scopes[1]
+    retry.value++
+    void nextTick(() => dialog.value?.querySelector('input')?.focus())
+    return
+  }
   emit('close')
   void router.push(row.path)
 }
@@ -114,7 +198,7 @@ async function move(step: number) {
     @click="$event.target === dialog && emit('close')"
   >
     <div class="section-head">
-      <h2 id="search-heading">搜索与跳转</h2>
+      <h2 id="search-heading">{{ choosing ? '选择新任务所属项目' : '搜索与快捷操作' }}</h2>
       <button class="icon" aria-label="关闭搜索" @click="emit('close')"><X :size="18" /></button>
     </div>
     <label class="search-input">
@@ -134,7 +218,7 @@ async function move(step: number) {
         @keydown.enter.prevent="go(active)"
       />
     </label>
-    <div class="filters">
+    <div v-if="!choosing" class="filters">
       <button v-for="s in scopes" :key="s.key" :aria-pressed="s.key === kind.key" @click="kind = s">
         {{ s.label }}
       </button>
@@ -147,7 +231,8 @@ async function move(step: number) {
     <p v-else-if="query.trim() && !rows.length" class="muted">
       没有匹配的{{ kind.label }}，可切换搜索范围。
     </p>
-    <p v-if="!query.trim()" class="muted">快速跳转</p>
+    <button v-if="choosing" @click="showCommands">返回快捷操作</button>
+    <p v-else-if="!query.trim()" class="muted">↑ ↓ 选择，回车执行</p>
     <ul id="command-results" class="result-list" role="listbox" aria-label="搜索与跳转结果">
       <li v-for="(row, i) in rows" :key="row.path" role="presentation">
         <button

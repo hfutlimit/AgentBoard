@@ -9,6 +9,7 @@ using AgentBoard.Domain.Common;
 using AgentBoard.Domain.Entities;
 using AgentBoard.Infrastructure.Persistence;
 using AgentBoard.Rebuild.Assignments;
+using AgentBoard.Rebuild.Workspace;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -154,7 +155,7 @@ public sealed class BoardController(AppDbContext db, IProjectAccessService acces
         if (priority.Length > 0) rows = rows.Where(t => priority.Contains(t.Priority));
         if (!string.IsNullOrWhiteSpace(q)) rows = rows.Where(t => t.Title.Contains(q) || t.Description.Contains(q) || t.Spec.Contains(q));
         var asc = order == "asc";
-        rows = sortBy switch
+        var sorted = sortBy switch
         {
             "title" => asc ? rows.OrderBy(t => t.Title) : rows.OrderByDescending(t => t.Title),
             "status" => asc ? rows.OrderBy(t => t.Status) : rows.OrderByDescending(t => t.Status),
@@ -164,7 +165,23 @@ public sealed class BoardController(AppDbContext db, IProjectAccessService acces
             null or "id" => asc ? rows.OrderBy(t => t.Id) : rows.OrderByDescending(t => t.Id),
             _ => throw new InvalidValueException("unsupported sort_by")
         };
-        return Ok((await rows.Skip(offset).Take(limit).ToListAsync(ct)).Select(WithExecutionFields));
+        var page = await sorted.ThenBy(t => t.Id).Skip(offset).Take(limit).ToListAsync(ct);
+        return Ok(await WithBlockers(page, ct));
+    }
+
+    [HttpGet("projects/{id:int}/kanban-cards")]
+    public async Task<IActionResult> CardDetails(int id, CancellationToken ct,
+        [FromQuery(Name = "include_all")] bool includeAll = false)
+    {
+        await access.RequireProjectReadAsync(id, ct);
+        var cards = await (from t in db.Tasks
+            join story in db.Stories on t.StoryId equals story.Id
+            join member in db.Users on t.AssigneeId equals member.Id into members
+            from user in members.DefaultIfEmpty()
+            where t.ProjectId == id && (includeAll || story.InKanban)
+            select new { t.Id, t.DueDate, Assignee = user == null ? null : user.Username }).ToListAsync(ct);
+        var blockers = await TaskReadiness.ForPage(db, cards.Select(t => t.Id).ToArray(), ct);
+        return Ok(cards.Select(t => new { t.Id, t.DueDate, t.Assignee, blocked_by = blockers[t.Id].ToArray() }));
     }
 
     [HttpGet("stories/{id:int}/tasks")]
@@ -175,25 +192,18 @@ public sealed class BoardController(AppDbContext db, IProjectAccessService acces
         var query = db.Tasks.Where(t => t.StoryId == id && (sprintId == null || t.SprintId == sprintId));
         var total = await query.CountAsync(ct);
         var page = await query.OrderBy(t => t.Id).Skip(offset).Take(limit).ToListAsync(ct);
-        var ids = page.Select(t => t.Id).ToArray();
-        var blockers = await (from dependency in db.TaskDependencies
-                              where dependency.DependencyType == "blocks" || dependency.DependencyType == "blocked_by"
-                              let dependent = dependency.DependencyType == "blocks" ? dependency.TaskId : dependency.DependsOnId
-                              let prerequisite = dependency.DependencyType == "blocks" ? dependency.DependsOnId : dependency.TaskId
-                              join task in db.Tasks on prerequisite equals task.Id
-                              where ids.Contains(dependent) && task.Status != "done"
-                              select new { TaskId = dependent, blocker = new { dependency_id = dependency.Id, task_id = task.Id, task.Status, task.Title } }).ToListAsync(ct);
-        var byTask = blockers.ToLookup(b => b.TaskId, b => b.blocker);
-        return Ok(new
-        {
-            total,
-            items = page.Select(t =>
+        return Ok(new { total, items = await WithBlockers(page, ct) });
+    }
+
+    private async Task<IEnumerable<Dictionary<string, object?>>> WithBlockers(List<TaskItem> page, CancellationToken ct)
+    {
+        var byTask = await TaskReadiness.ForPage(db, page.Select(t => t.Id).ToArray(), ct);
+        return page.Select(t =>
         {
             var data = WithExecutionFields(t);
             data["blocked_by"] = byTask[t.Id].ToArray();
             data["ready"] = !byTask.Contains(t.Id);
             return data;
-        })
         });
     }
 

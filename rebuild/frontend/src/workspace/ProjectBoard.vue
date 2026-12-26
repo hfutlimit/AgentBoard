@@ -2,6 +2,7 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { CircleCheck, CircleDot, Inbox, Layers3, Plus, Search } from 'lucide-vue-next'
+import { useToday } from '../home/queues'
 import { api, profile } from '../api'
 import {
   useResource,
@@ -28,6 +29,16 @@ const all = ref(false),
   extra = ref<WorkItem[]>([]),
   offset = ref(0),
   lastSize = ref(0)
+watch(
+  () => router.currentRoute.value.query.create,
+  (value) => {
+    if (props.section !== 'backlog' || value !== '1') return
+    editor.value = 'tasks'
+    const { create, ...query } = router.currentRoute.value.query
+    void router.replace({ query })
+  },
+  { immediate: true }
+)
 const viewKey = () => `ab:board-view:${profile.value?.id || 'session'}:${props.project.id}`
 const query = ref(''),
   phase = ref('')
@@ -110,6 +121,7 @@ interface Board {
   columns: Record<string, WorkItem[]>
   items: WorkItem[]
 }
+const day = useToday()
 interface State {
   stats?: Stats
   board?: Board
@@ -146,11 +158,20 @@ const { data, loading, error, reload } = useResource<State>(
       ])
       return { stats, list: epics.slice(0, 5) }
     }
-    if (props.section === 'kanban')
-      return {
-        board: await api<Board>(base + '/kanban?include_all=' + all.value, { signal }),
-        list: []
+    if (props.section === 'kanban') {
+      const [board, cards] = await Promise.all([
+        api<Board>(base + '/kanban?include_all=' + all.value, { signal }),
+        api<Pick<WorkItem, 'id' | 'due_date' | 'assignee' | 'blocked_by'>[]>(
+          base + '/kanban-cards?include_all=' + all.value,
+          { signal }
+        )
+      ])
+      const details = new Map(cards.map((c) => [c.id, c]))
+      for (const story of Object.values(board.columns).flat()) {
+        for (const task of story.tasks ?? []) Object.assign(task, details.get(task.id))
       }
+      return { board, list: [] }
+    }
     const list = items(await api<WorkItem[] | { items: WorkItem[] }>(pageUrl(0), { signal }))
     extra.value = []
     offset.value = list.length
@@ -374,16 +395,35 @@ function saved(item: WorkItem) {
                   {{ story.tasks?.filter((t) => t.status === 'done').length }} /
                   {{ story.tasks.length }} 项子任务完成
                 </summary>
-                <RouterLink
-                  v-for="task in story.tasks"
-                  :key="task.id"
-                  :to="{
-                    path: entityLink(project.id, 'tasks', task.id),
-                    state: { boardReturn: router.currentRoute.value.fullPath }
-                  }"
-                >
-                  {{ task.title }} · {{ label(task.status) }}
-                </RouterLink>
+                <div v-for="task in story.tasks" :key="task.id" class="subtask">
+                  <RouterLink
+                    :to="{
+                      path: entityLink(project.id, 'tasks', task.id),
+                      state: { boardReturn: router.currentRoute.value.fullPath }
+                    }"
+                  >
+                    {{ task.title }} · {{ label(task.status) }}
+                  </RouterLink>
+                  <small
+                    >{{ task.assignee || '未指派' }}
+                    <span v-if="task.due_date">
+                      ·
+                      {{
+                        task.status !== 'done' && task.due_date.slice(0, 10) < day
+                          ? '已逾期'
+                          : '截止'
+                      }}
+                      {{ task.due_date.slice(0, 10) }}</span
+                    >
+                  </small>
+                  <RouterLink
+                    v-for="pre in task.blocked_by"
+                    :key="pre.task_id"
+                    :to="entityLink(project.id, 'tasks', pre.task_id)"
+                  >
+                    等待 #{{ pre.task_id }} {{ pre.title }} ↗
+                  </RouterLink>
+                </div>
               </details>
               <button :disabled="pending" @click="toggle(story)">
                 {{ story.in_kanban ? '移出看板' : '加入看板' }}

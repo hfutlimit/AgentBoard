@@ -676,3 +676,9 @@
     }
   }
 }
+
+.ws .row-wrap:has(.waiting-links) { flex-wrap:wrap }
+.ws .waiting-links {display:flex;flex-wrap:wrap;gap:.5rem;grid-column:1/-1;flex-basis:100%;padding:0 .8rem .6rem}
+.ws .waiting-links a {color:var(--accent);font-size:.83rem;overflow-wrap:anywhere}
+.ws .subtask {display:grid; gap:.15rem; padding:.4rem 0; border-bottom:1px solid var(--border)}
+.ws .subtask small {color:var(--muted)}

@@ -13,6 +13,7 @@ const route = useRoute(),
   router = useRouter()
 const overview = ref<Overview>(),
   revision = ref(0),
+  overviewRevision = ref(0),
   error = ref(''),
   actionError = ref(''),
   pending = ref(false)
@@ -39,10 +40,10 @@ const indexes: Record<string, Kind | undefined> = {
 const workKind = computed(() => indexes[route.path])
 const title = computed(() => titles[route.path] || '工作概览')
 watch(
-  [() => route.path, revision],
+  [() => route.path, revision, overviewRevision],
   async (_, __, cleanup) => {
     error.value = ''
-    overview.value = undefined
+    if (route.path !== '/') overview.value = undefined
     if (route.path === '/projects' || workKind.value) return
     const ctl = new AbortController()
     cleanup(() => ctl.abort())
@@ -129,7 +130,7 @@ async function create() {
       </p>
       <p v-else-if="!overview" role="status">正在读取工作概览…</p>
       <OverviewPanel :data="overview">
-        <template v-if="route.path === '/'" #default><WorkQueue :key="revision" /></template>
+        <template v-if="route.path === '/'" #default><WorkQueue :key="revision" @changed="overviewRevision++" /></template>
       </OverviewPanel>
     </template>
     <ProjectList v-if="!workKind" :revision="revision" />

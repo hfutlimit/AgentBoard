@@ -85,8 +85,8 @@ public sealed class DocumentHistoryController(AppDbContext db, ICurrentUser acto
         var title = body.Title?.Trim() ?? doc.Title;
         var content = body.Content ?? doc.Content;
         if (string.IsNullOrWhiteSpace(title)) return UnprocessableEntity();
-        if (doc.Title != title || doc.Content != content)
-            await DocumentHistory.Append(db, doc, title, content, body.ChangeNote, actor, null, ct);
+        if (doc.Title == title && doc.Content == content) return Ok(doc);
+        await DocumentHistory.Append(db, doc, title, content, body.ChangeNote, actor, null, ct);
         await tx.CommitAsync(ct);
         return StatusCode(201, doc);
     }
@@ -97,6 +97,9 @@ public sealed class DocumentHistoryController(AppDbContext db, ICurrentUser acto
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var doc = await scope.Documents(true).FirstOrDefaultAsync(d => d.Id == id, ct);
         if (doc is null) return NotFound();
+        if (doc.CurrentRevisionNumber != body.ExpectedRevisionNumber)
+            return Conflict(new { detail = new { code = "revision_conflict", current = doc.CurrentRevisionNumber,
+                message = "已有新版本，请先比较变更再恢复。" } });
         var rev = await Snapshots(Visible(id).Where(r => r.RevisionNumber == body.RevisionNumber)).FirstOrDefaultAsync(ct);
         if (rev is null) return NotFound();
         await DocumentHistory.Append(db, doc, string.IsNullOrWhiteSpace(rev.Title) ? doc.Title : rev.Title,
@@ -108,6 +111,6 @@ public sealed class DocumentHistoryController(AppDbContext db, ICurrentUser acto
 
 public sealed record SaveSnapshot([Required] int? ExpectedRevisionNumber, [MaxLength(300)] string? Title,
     string? Content, [Required, MaxLength(500)] string ChangeNote);
-public sealed record RestoreSnapshot(int RevisionNumber, [Required, MaxLength(500)] string ChangeNote);
+public sealed record RestoreSnapshot(int RevisionNumber, [Required] int? ExpectedRevisionNumber, [Required, MaxLength(500)] string ChangeNote);
 internal sealed record RevisionSnapshot(int Id, int DocumentId, int RevisionNumber, string Title,
     string Content, int? AuthorId, string? Author, string? ChangeNote, bool IsRestore, int? RestoredFromRevision, DateTime CreatedAt);
