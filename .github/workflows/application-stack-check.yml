@@ -8,6 +8,9 @@ on:
       - 'src/backend-fastapi/**'
       - 'src/frontend/**'
       - 'src/nodes/**'
+      - 'rebuild/**'
+      - 'src/contracts/**'
+      - 'src/backend-dotnet/src/**'
       - 'tests/**'
       - 'scripts/**'
       - '.github/workflows/application-stack-check.yml'
@@ -16,6 +19,9 @@ on:
       - 'src/backend-fastapi/**'
       - 'src/frontend/**'
       - 'src/nodes/**'
+      - 'rebuild/**'
+      - 'src/contracts/**'
+      - 'src/backend-dotnet/src/**'
       - 'tests/**'
       - 'scripts/**'
       - '.github/workflows/application-stack-check.yml'
@@ -52,6 +58,8 @@ jobs:
           AGENTBOARD_REQUIRE_AUTH: '0'
           PYTHONPATH: src/backend-fastapi
         run: |
+          python -m pytest tests/unit/test_board_write_contracts.py -q
+          python -m pytest tests/unit/test_dispatch_implementation_pr10.py tests/unit/test_workflow_outbox_unit.py -q
           python -m pytest tests/test_run_authorization.py -q
           python -m pytest \
             tests/test_worker_execution_records.py \
@@ -93,6 +101,33 @@ jobs:
             tests/unit/test_workflow_run_hooks.py; do
             python -m pytest "$test_file" -q
           done
+
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: rebuild/frontend/package-lock.json
+      - name: Build and test the Vue workspace
+        working-directory: rebuild/frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Run shared contracts and isolated HTTP regression
+        run: |
+          dotnet test src/contracts/AgentBoard.Contracts.Tests -c Release
+          dotnet build rebuild/backend -c Release
+          python -B rebuild/backend-tests/smoke.py rebuild/backend/bin/Release/net10.0/AgentBoard.Rebuild.dll
 
   frontend:
     runs-on: ubuntu-latest

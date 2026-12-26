@@ -45,11 +45,15 @@ public sealed record DocumentRevisionDto(
     string Author,
     string Content,
     string? ChangeNote,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    string Title,
+    bool IsRestore,
+    int? RestoredFromRevision);
 
-public sealed record RevisionSaveRequest(string? Content, string? ChangeNote, string? Author);
+public sealed record RevisionSaveRequest(string? Content, string? ChangeNote, string? Author,
+    int? ExpectedRevisionNumber, string? Title);
 
-public sealed record RevisionRestoreRequest(string? ChangeNote, string? Author);
+public sealed record RevisionRestoreRequest(string? ChangeNote, string? Author, int RevisionNumber);
 
 public sealed record DocumentCommentDto(
     int Id,

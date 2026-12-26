@@ -46,8 +46,14 @@ public sealed class AppDbContext : DbContext, IDbContext, IUnitOfWork
 	public DbSet<AgentInstance> AgentInstances => Set<AgentInstance>();
 	public DbSet<WorkerProjectMapping> WorkerProjectMappings => Set<WorkerProjectMapping>();
 
-	public new Task<int> SaveChangesAsync(CancellationToken ct = default) =>
-		base.SaveChangesAsync(ct);
+	public override async Task<int> SaveChangesAsync(CancellationToken ct = default)
+	{
+		try { return await base.SaveChangesAsync(ct); }
+		catch (DbUpdateConcurrencyException ex) when (ex.Entries.Any(e => e.Entity is Document))
+		{
+			throw new DuplicateException("revision_conflict");
+		}
+	}
 
 	public async Task<IUnitOfWorkTransaction> BeginTransactionAsync(CancellationToken ct = default)
 	{

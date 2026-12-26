@@ -104,6 +104,8 @@ class Document(Base):
     folder_id: Mapped[int | None] = mapped_column(
         ForeignKey("document_folders.id", ondelete="SET NULL"), nullable=True, index=True,
     )
+    current_revision_id: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    current_revision_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     content: Mapped[str] = mapped_column(Text, default="")
     type: Mapped[str] = mapped_column(String(20), default=DocumentType.PLAN)

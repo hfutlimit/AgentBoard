@@ -320,6 +320,18 @@ def _check_document_status(value: str) -> None:
         raise InvalidValue(f"invalid document status '{value}'")
 
 
+def _reserve_revision(s: Session, doc: Document) -> int:
+    """Serialize appenders before reading MAX, including on SQLite."""
+    expected = doc.current_revision_number
+    changed = s.query(Document).filter(
+        Document.id == doc.id, Document.current_revision_number == expected,
+    ).update({Document.current_revision_number: expected + 1}, synchronize_session=False)
+    if not changed:
+        s.refresh(doc, with_for_update=True)
+        raise RevisionConflict("document changed", expected=expected, current=doc.current_revision_number)
+    return max(expected + 1, _next_revision_number(s, doc.id))
+
+
 def save_document_with_revision(
     s: Session, *, id: int, expected_revision_number: int,
     title: str | None = None, content: str | None = None,
@@ -344,11 +356,12 @@ def save_document_with_revision(
     # 若标题/内容未变化，直接返回当前 Document（不浪费 revision_number）
     if new_title == d.title and new_content == d.content:
         return d
+    new_title = _required(new_title, "title", 300)
     # 1) 追加 revision
     rev = DocumentRevision(
         document_id=id,
-        revision_number=_next_revision_number(s, id),
-        title=_required(new_title, "title", 300),
+        revision_number=_reserve_revision(s, d),
+        title=new_title,
         content=new_content or "",
         author_id=author_id, author=author,
         change_note=(change_note or "").strip()[:500],
@@ -424,6 +437,7 @@ def update_document(s: Session, id: int, **fields) -> Document | None:
         return None
     allowed = {"title", "content", "type", "status", "folder_id", "epic_id", "story_id"}
     # 关联字段暂存新值：统一校验通过后再落对象，异常时不污染对象状态
+    old_text = (d.title, d.content)
     new_epic = fields.get("epic_id", d.epic_id)
     new_story = fields.get("story_id", d.story_id)
     for k, v in fields.items():
@@ -458,6 +472,13 @@ def update_document(s: Session, id: int, **fields) -> Document | None:
         _check_document_links(s, project_id=d.project_id, epic_id=new_epic, story_id=new_story)
         d.epic_id = new_epic
         d.story_id = new_story
+    if (d.title, d.content) != old_text:
+        rev = DocumentRevision(document_id=id, revision_number=_reserve_revision(s, d),
+                               title=d.title, content=d.content, change_note="PATCH")
+        s.add(rev)
+        s.flush()
+        d.current_revision_id = rev.id
+        d.current_revision_number = rev.revision_number
     _commit(s); s.refresh(d); return d
 
 
@@ -651,7 +672,7 @@ def restore_revision(
         raise InvalidValue("change_note is required for restore")
     new_rev = DocumentRevision(
         document_id=id,
-        revision_number=_next_revision_number(s, id),
+        revision_number=_reserve_revision(s, d),
         title=src.title,
         content=src.content,
         author_id=author_id, author=author,

@@ -353,7 +353,7 @@ public sealed class DocumentConfiguration : ReadOnlyConfiguration<Document>
 		b.Property(e => e.Status).HasColumnName("status").HasMaxLength(20).HasDefaultValue("draft");
 		b.Property(e => e.AuthorId).HasColumnName("author_id");
 		b.Property(e => e.CurrentRevisionId).HasColumnName("current_revision_id").HasDefaultValue(0);
-		b.Property(e => e.CurrentRevisionNumber).HasColumnName("current_revision_number").HasDefaultValue(0);
+		b.Property(e => e.CurrentRevisionNumber).HasColumnName("current_revision_number").HasDefaultValue(0).IsConcurrencyToken();
 		b.Property(e => e.CreatedAt).HasColumnName("created_at");
 		b.Property(e => e.UpdatedAt).HasColumnName("updated_at");
 		b.HasIndex(e => e.ProjectId);
@@ -368,8 +368,12 @@ public sealed class DocumentRevisionConfiguration : ReadOnlyConfiguration<Docume
 		b.ToTable("document_revisions");
 		b.Property(e => e.DocumentId).HasColumnName("document_id").IsRequired();
 		b.Property(e => e.RevisionNumber).HasColumnName("revision_number").IsRequired();
+		b.Property(e => e.Title).HasColumnName("title").HasDefaultValue("");
+		b.Property(e => e.IsRestore).HasColumnName("is_restore");
+		b.Property(e => e.RestoredFromRevision).HasColumnName("restored_from_revision");
+		b.HasIndex(e => new { e.DocumentId, e.RevisionNumber }).IsUnique();
 		b.Property(e => e.AuthorId).HasColumnName("author_id");
-		b.Property(e => e.Author).HasColumnName("author").HasMaxLength(100).IsRequired();
+		b.Property(e => e.Author).HasColumnName("author").HasMaxLength(100).IsRequired(false);
 		b.Property(e => e.Content).HasColumnName("content").IsRequired();
 		b.Property(e => e.ChangeNote).HasColumnName("change_note").HasMaxLength(500);
 		b.Property(e => e.CreatedAt).HasColumnName("created_at");

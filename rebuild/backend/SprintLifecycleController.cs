@@ -1,4 +1,5 @@
 using AgentBoard.Application.Abstractions;
+using AgentBoard.Rebuild.Assignments;
 using AgentBoard.Application.Board.Dtos;
 using AgentBoard.Domain.Common;
 using AgentBoard.Domain.Entities;
@@ -9,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 namespace AgentBoard.Rebuild;
 
 [ApiController, Route("api/sprints/{id:int}")]
-public sealed class SprintLifecycleController(AppDbContext db, IProjectAccessService access) : ControllerBase
+public sealed class SprintLifecycleController(AppDbContext db, IProjectAccessService access, ICurrentUser actor) : ControllerBase
 {
     [HttpPost("activate")]
     public async Task<IActionResult> Activate(int id, CancellationToken ct)
@@ -31,9 +32,22 @@ public sealed class SprintLifecycleController(AppDbContext db, IProjectAccessSer
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var sprint = await Find(id, ct);
         if (sprint.Status == "completed") throw new InvalidValueException("sprint is already completed");
-        await db.Tasks.Where(t => t.SprintId == id && t.Status != "done").ExecuteUpdateAsync(p =>
-            p.SetProperty(t => t.SprintId, (int?)null).SetProperty(t => t.Status, "todo")
-                .SetProperty(t => t.StatusReason, (string?)null).SetProperty(t => t.PreviousStatus, (string?)null), ct);
+        var now = DateTime.UtcNow;
+        var unfinished = await db.Tasks.Where(t => t.SprintId == id && t.Status != "done").ToListAsync(ct);
+        foreach (var task in unfinished)
+        {
+            if (task.Status != "todo")
+                db.TaskStatusHistories.Add(new TaskStatusHistory
+                {
+                    TaskId = task.Id, FromStatus = task.Status, ToStatus = "todo",
+                    ChangedBy = actor.UserId, Reason = $"sprint {id} completed", CreatedAt = now
+                });
+            await TaskAssignmentService.ReleaseAsync(db, task, ct);
+            task.SprintId = null;
+            task.Status = "todo";
+            task.PreviousStatus = task.StatusReason = null;
+            task.UpdatedAt = now;
+        }
         sprint.Status = "completed";
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);

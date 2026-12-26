@@ -117,9 +117,11 @@ def _commit(s: Session, *, duplicate: str | None = None) -> None:
     """
     try:
         s.flush()
-        if s.info.get("auto_commit", True):
+        if not s.in_nested_transaction() and s.info.get("auto_commit", True):
             s.commit()
     except IntegrityError as e:
+        if s.in_nested_transaction():
+            raise
         s.rollback()
         if duplicate:
             raise Conflict(duplicate) from e

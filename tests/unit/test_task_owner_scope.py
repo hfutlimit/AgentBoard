@@ -6,6 +6,7 @@
 import uuid
 
 import pytest
+from agentboard.core.exceptions import Forbidden
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -21,7 +22,7 @@ from agentboard.features.scheduling.service import (
 from agentboard.features.work_items import service as task_service
 from agentboard.features.work_items.models import Task
 from agentboard.features.work_items.service import (
-    claim_development_task, InvalidValue,
+    claim_development_task,
 )
 from agentboard.core.common.enums import ItemType, Priority
 
@@ -83,7 +84,7 @@ def test_cross_owner_claim_rejected(db_session):
     t = task_service.create_task(db_session, project_id=p.id, story_id=None,
                                  title="owned by u1", type=ItemType.DEV.value,
                                  priority=Priority.MEDIUM.value, created_by_user_id=u1.id)
-    with pytest.raises(InvalidValue):
+    with pytest.raises(Forbidden):
         claim_development_task(db_session, t.id, user_id=u2.id)
 
 
@@ -95,7 +96,7 @@ def test_ownerless_task_claim_fail_closed(db_session):
     t = task_service.create_task(db_session, project_id=p.id, story_id=None,
                                  title="no owner", type=ItemType.DEV.value,
                                  priority=Priority.MEDIUM.value)  # 无 owner
-    with pytest.raises(InvalidValue):
+    with pytest.raises(Forbidden):
         claim_development_task(db_session, t.id, user_id=u.id)
 
 
@@ -140,7 +141,7 @@ def test_dispatch_only_owner_agent_selected(db_session):
 def _inreview(s, project_id, owner_id):
     t = Task(project_id=project_id, story_id=None, title="review scope",
              type=ItemType.DEV, status="in_review",
-             assignee_id=owner_id, created_by_user_id=owner_id)
+             assignee_id=owner_id, created_by_user_id=owner_id, owner_user_id=owner_id)
     s.add(t); s.flush()
     return t
 

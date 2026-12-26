@@ -219,9 +219,11 @@ def _paginate(q, limit: int | None, offset: int):
 def _commit(s: Session, *, duplicate: str | None = None) -> None:
     try:
         s.flush()
-        if s.info.get("auto_commit", True):
+        if not s.in_nested_transaction() and s.info.get("auto_commit", True):
             s.commit()
     except IntegrityError as exc:
+        if s.in_nested_transaction():
+            raise
         s.rollback()
         if duplicate:
             raise Duplicate(duplicate) from exc
@@ -2940,7 +2942,7 @@ from ...features.scheduling.service import (  # noqa: F401,F403
     delete_agent_instance, instance_heartbeat, instance_deregister,
     claim_story, submit_task_for_review,
     assign_task_reviewer, review_story, review_task,
-    scan_review_timeouts, complete_story, complete_sprint,
+    scan_review_timeouts, complete_story,
     reclaim_stale_stories, reclaim_stale_tasks,
     # 末尾补:assign_reviewer 之前在 facade 里有重复实现,显式 re-bind 让
     # 老 `service.assign_reviewer` 走 features/scheduling/service 新版。

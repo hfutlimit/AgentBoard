@@ -71,6 +71,25 @@ public static class TaskAssignmentService
         task.Status=state;task.StatusReason=statusReason;task.UpdatedAt=DateTime.UtcNow;
     }
 
+    internal static async Task ReleaseAsync(AppDbContext db, TaskItem task, CancellationToken ct)
+    {
+        if (task.CurrentAssignmentId is int id)
+        {
+            var assignment = await db.Set<WorkAssignment>().SingleOrDefaultAsync(
+                a => a.Id == id && a.TaskId == task.Id && a.ActiveSlot != null, ct);
+            if (assignment != null)
+            {
+                assignment.Status = "released";
+                assignment.ActiveSlot = null;
+                assignment.CompletedAt = DateTime.UtcNow;
+                task.AssigneeId = null;
+            }
+            task.CurrentAssignmentId = null;
+        }
+        db.Entry(task).Property<string?>("ClaimedBy").CurrentValue = null;
+        db.Entry(task).Property<DateTime?>("ClaimedAt").CurrentValue = null;
+    }
+
     internal static async Task FinishAsync(AppDbContext db,TaskItem task,CancellationToken ct)
     {
         var assignment=task.CurrentAssignmentId is int id?await db.Set<WorkAssignment>().SingleOrDefaultAsync(a=>a.Id==id && a.TaskId==task.Id,ct):null;

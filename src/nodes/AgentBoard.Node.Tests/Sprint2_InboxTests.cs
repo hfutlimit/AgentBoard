@@ -30,6 +30,17 @@ public sealed class Sprint2_InboxTests : IDisposable
     // -------------------------------------------------------------------------
 
     [Fact]
+    public async Task Completed_outbox_assignment_deduplicates_only_that_assignment()
+    {
+        var request = Req() with { ExecutionKey = "workflow:task.assigned:7:assignment:14:codex" };
+        var (first, _) = await _fx.Inbox.TryEnqueueAsync(request, default);
+        await _fx.Inbox.MarkCompletedAsync(first, default);
+        Assert.False((await _fx.Inbox.TryEnqueueAsync(request, default)).IsNew);
+        var next = request with { ExecutionKey = "workflow:task.assigned:7:assignment:15:codex" };
+        Assert.True((await _fx.Inbox.TryEnqueueAsync(next, default)).IsNew);
+    }
+
+    [Fact]
     public async Task TryEnqueueAsync_is_idempotent_for_same_execution_key()
     {
         var request = Req();

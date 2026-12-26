@@ -33,6 +33,7 @@ state from the DB). When multi-process scaling lands, switch the
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -161,9 +162,8 @@ class OutboxPublisher:
             if not rows:
                 return 0
             for row in rows:
-                if self._publish_one(s, row):
+                if self.deliver(s, row):
                     log.debug("outbox: row %d drained successfully", row.id)
-                    self._repo.mark_published(s, row.id)
                 # on failure ``_publish_one`` already updated the row
                 # (mark_retry / mark_dead) so we do nothing here.
             s.commit()
@@ -175,15 +175,46 @@ class OutboxPublisher:
         finally:
             s.close()
 
+    def deliver(self, s: Session, row: WorkflowOutbox) -> bool:
+        # Claim under a write lock until the caller commits. A competing
+        # immediate sender / background drain must recheck published_at.
+        claimed = s.query(WorkflowOutbox).filter(
+            WorkflowOutbox.id == row.id, WorkflowOutbox.published_at.is_(None),
+            WorkflowOutbox.attempts < self._repo.max_attempts,
+        ).update({WorkflowOutbox.attempts: WorkflowOutbox.attempts}, synchronize_session=False)
+        s.refresh(row, with_for_update=True)
+        if not claimed:
+            return row.published_at is not None
+        if not self._publish_one(s, row):
+            return False
+        self._repo.mark_published(s, row.id)
+        return True
+
     def _publish_one(self, s: Session, row: WorkflowOutbox) -> bool:
         """Try to publish a single outbox row. Returns True on success."""
         try:
+            options = {}
+            if row.event == mq.EVENT_TASK_ASSIGNED and row.payload_json:
+                payload = json.loads(row.payload_json)
+                if "assignment_id" in payload:
+                    from ...features.work_items.models import Task
+                    assignment = payload["assignment_id"]
+                    current = s.query(Task.id).filter(
+                        Task.id == row.entity_id, Task.current_assignment_id == assignment,
+                        Task.status == "in_progress",
+                    ).first()
+                    if not current:
+                        self._repo.mark_dead(s, row.id, error="assignment is no longer active")
+                        return False
+                    options = {key: payload[key] for key in
+                               ("worker_id", "workload_type", "agent_type", "task_type")}
+                    options["correlation_id"] = f"assignment:{assignment}"
             ok = mq.publish_workflow_event(
                 row.event,
                 row.entity_type,
                 row.entity_id,
                 ref_id=row.ref_id,
-                agent_id=row.agent_id,
+                agent_id=row.agent_id, **options,
             )
             log.debug("outbox: row %d publish_workflow_event returned %s", row.id, ok)
         except Exception as e:
@@ -245,9 +276,7 @@ def drain_once_blocking() -> dict[str, Any]:
         drained = 0
         failed = 0
         for row in rows:
-            ok = publisher._publish_one(s, row)
-            if ok:
-                publisher._repo.mark_published(s, row.id)
+            if publisher.deliver(s, row):
                 drained += 1
             else:
                 failed += 1

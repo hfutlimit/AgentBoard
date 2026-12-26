@@ -8,6 +8,13 @@
     }
   </div>
 }
+@if (!offlineBanner() && pendingHead(); as head) {
+  <div class="offline-banner" role="alert">
+    {{ offlineQueueCount() }} 项待处理，先核对服务器记录：{{ head.label }}
+    <button (click)="replayQueue('retry')">重试</button>
+    <button (click)="replayQueue('remove')">移除本条</button>
+  </div>
+}
 <!-- Task 431: 错误边界 -->
 @if (appError()) {
   <div class="error-banner" role="alert">

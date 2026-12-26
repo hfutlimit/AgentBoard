@@ -78,21 +78,12 @@ public sealed class DocumentProvider : IDocumentProvider
             CurrentRevisionId = 0, CurrentRevisionNumber = 0,
             CreatedAt = now, UpdatedAt = now,
         };
+        await using var tx = await _uow.BeginTransactionAsync(ct);
         await _docs.AddAsync(doc, ct);
         await _uow.SaveChangesAsync(ct);
 
-        // Create first revision
-        var rev = new DocumentRevision
-        {
-            DocumentId = doc.Id, RevisionNumber = 1, AuthorId = authorId,
-            Author = authorId?.ToString() ?? "system", Content = doc.Content,
-            ChangeNote = "Initial version", CreatedAt = now,
-        };
-        await _revisions.AddAsync(rev, ct);
-        doc.CurrentRevisionId = rev.Id;
-        doc.CurrentRevisionNumber = 1;
-        _docs.Update(doc);
-        await _uow.SaveChangesAsync(ct);
+        await AppendAsync(doc, "Initial version", authorId?.ToString(), null, ct);
+        await tx.CommitAsync(ct);
         return ToDto(doc);
     }
 
@@ -104,9 +95,11 @@ public sealed class DocumentProvider : IDocumentProvider
         var folderId = request.FolderId;
         var epicId = request.EpicId;
         var storyId = request.StoryId;
+        await using var tx = await _uow.BeginTransactionAsync(ct);
         var doc = await _docs.GetByIdAsync(id, ct);
         if (doc is null) return null;
-        if (title is not null) { title = title.Trim(); if (title.Length > 0) doc.Title = title; }
+        var original = (doc.Title, doc.Content);
+        if (title is not null) doc.Title = ValidateTitle(title);
         if (content is not null) doc.Content = content;
         if (type is not null && ValidTypes.Contains(type)) doc.Type = type;
         if (folderId is not null || epicId is not null || storyId is not null)
@@ -116,22 +109,14 @@ public sealed class DocumentProvider : IDocumentProvider
             if (storyId.HasValue) doc.StoryId = storyId;
         }
         doc.UpdatedAt = DateTime.UtcNow;
-        _docs.Update(doc);
-
-        // If content changed, create a new revision
-        if (content is not null)
+        if (original != (doc.Title, doc.Content))
+            await AppendAsync(doc, "PATCH", null, null, ct);
+        else
         {
-            var rev = new DocumentRevision
-            {
-                DocumentId = doc.Id, RevisionNumber = doc.CurrentRevisionNumber + 1,
-                AuthorId = doc.AuthorId, Author = doc.AuthorId?.ToString() ?? "system",
-                Content = content, CreatedAt = DateTime.UtcNow,
-            };
-            await _revisions.AddAsync(rev, ct);
-            doc.CurrentRevisionId = rev.Id;
-            doc.CurrentRevisionNumber = rev.RevisionNumber;
+            _docs.Update(doc);
+            await _uow.SaveChangesAsync(ct);
         }
-        await _uow.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToDto(doc);
     }
 
@@ -227,51 +212,65 @@ public sealed class DocumentProvider : IDocumentProvider
         return rev is null ? null : ToRevisionDto(rev);
     }
 
-    public async Task<DocumentRevisionDto> SaveRevisionAsync(int documentId, SaveRevisionRequest request, CancellationToken ct)
-{
-        var content = request.Content;
-        var changeNote = request.ChangeNote;
-        var author = request.Author;
-        var doc = await _docs.GetByIdAsync(documentId, ct) ?? throw new NotFoundException($"document {documentId} not found");
-        content = content ?? string.Empty;
-        var now = DateTime.UtcNow;
+    private static string ValidateTitle(string title) =>
+        title.Trim().Length is > 0 and <= 300 ? title.Trim() : throw new InvalidValueException("invalid title");
+
+    private async Task AppendAsync(Document doc, string note, string? author, int? restoredFrom, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(note) || note.Length > 500)
+            throw new InvalidValueException("change_note must be 1-500 characters");
+        // Attach before advancing the EF concurrency token. Reserve the new
+        // number first so a competing editor loses before inserting a snapshot.
+        _docs.Update(doc);
+        doc.CurrentRevisionNumber++;
+        doc.UpdatedAt = DateTime.UtcNow;
+        await _uow.SaveChangesAsync(ct);
         var rev = new DocumentRevision
         {
-            DocumentId = documentId, RevisionNumber = doc.CurrentRevisionNumber + 1,
-            Author = author ?? "system", Content = content, ChangeNote = changeNote, CreatedAt = now,
+            DocumentId = doc.Id, RevisionNumber = doc.CurrentRevisionNumber,
+            Title = doc.Title, Content = doc.Content, Author = author ?? "system",
+            AuthorId = doc.CurrentRevisionNumber == 1 ? doc.AuthorId : null,
+            ChangeNote = note.Trim(), CreatedAt = doc.UpdatedAt,
+            IsRestore = restoredFrom.HasValue, RestoredFromRevision = restoredFrom
         };
         await _revisions.AddAsync(rev, ct);
-        doc.CurrentRevisionId = rev.Id;
-        doc.CurrentRevisionNumber = rev.RevisionNumber;
-        doc.Content = content;
-        doc.UpdatedAt = now;
-        _docs.Update(doc);
         await _uow.SaveChangesAsync(ct);
-        return ToRevisionDto(rev);
+        doc.CurrentRevisionId = rev.Id;
+        await _uow.SaveChangesAsync(ct);
     }
 
-    public async Task<DocumentRevisionDto> RestoreRevisionAsync(int documentId, int revisionNumber, RestoreRevisionRequest request, CancellationToken ct)
-{
-        var changeNote = request.ChangeNote;
-        var author = request.Author;
+    public async Task<DocumentDto> SaveRevisionAsync(int documentId, SaveRevisionRequest request, CancellationToken ct)
+    {
+        if (request.ExpectedRevisionNumber is null || (request.Title is null && request.Content is null))
+            throw new InvalidValueException("expected_revision_number and title or content required");
+        await using var tx = await _uow.BeginTransactionAsync(ct);
         var doc = await _docs.GetByIdAsync(documentId, ct) ?? throw new NotFoundException($"document {documentId} not found");
-        var oldRev = (await _revisions.ListAsync(r => r.DocumentId == documentId && r.RevisionNumber == revisionNumber, ct)).FirstOrDefault()
-            ?? throw new NotFoundException($"revision {revisionNumber} not found for document {documentId}");
-        var now = DateTime.UtcNow;
-        var newRev = new DocumentRevision
+        if (request.ExpectedRevisionNumber != doc.CurrentRevisionNumber)
+            throw new DuplicateException("revision_conflict");
+        var title = request.Title is null ? doc.Title : ValidateTitle(request.Title);
+        var content = request.Content ?? doc.Content;
+        if (title != doc.Title || content != doc.Content)
         {
-            DocumentId = documentId, RevisionNumber = doc.CurrentRevisionNumber + 1,
-            Author = author ?? "system", Content = oldRev.Content,
-            ChangeNote = changeNote ?? $"Restored from revision {revisionNumber}", CreatedAt = now,
-        };
-        await _revisions.AddAsync(newRev, ct);
-        doc.CurrentRevisionId = newRev.Id;
-        doc.CurrentRevisionNumber = newRev.RevisionNumber;
+            doc.Title = title;
+            doc.Content = content;
+            await AppendAsync(doc, request.ChangeNote ?? "", request.Author, null, ct);
+        }
+        await tx.CommitAsync(ct);
+        return ToDto(doc);
+    }
+
+    public async Task<DocumentDto> RestoreRevisionAsync(int documentId, int revisionNumber, RestoreRevisionRequest request, CancellationToken ct)
+    {
+        if (revisionNumber < 1) throw new InvalidValueException("revision_number required");
+        await using var tx = await _uow.BeginTransactionAsync(ct);
+        var doc = await _docs.GetByIdAsync(documentId, ct) ?? throw new NotFoundException($"document {documentId} not found");
+        var oldRev = await GetRevisionAsync(documentId, revisionNumber, ct)
+            ?? throw new NotFoundException($"revision {revisionNumber} not found for document {documentId}");
+        if (!string.IsNullOrWhiteSpace(oldRev.Title)) doc.Title = oldRev.Title;
         doc.Content = oldRev.Content;
-        doc.UpdatedAt = now;
-        _docs.Update(doc);
-        await _uow.SaveChangesAsync(ct);
-        return ToRevisionDto(newRev);
+        await AppendAsync(doc, request.ChangeNote ?? "", request.Author, revisionNumber, ct);
+        await tx.CommitAsync(ct);
+        return ToDto(doc);
     }
 
     // ---- Folders ----
@@ -331,6 +330,6 @@ public sealed class DocumentProvider : IDocumentProvider
     private static DocumentDto ToDto(Document d) => new(d.Id, d.ProjectId, d.EpicId, d.StoryId, d.FolderId,
         d.Title, d.Content, d.Type, d.Status, d.AuthorId, d.CurrentRevisionId, d.CurrentRevisionNumber, d.CreatedAt, d.UpdatedAt);
     private static DocumentCommentDto ToCommentDto(DocumentComment c) => new(c.Id, c.DocumentId, c.AuthorId, c.Author, c.Content, c.CreatedAt, c.UpdatedAt);
-    private static DocumentRevisionDto ToRevisionDto(DocumentRevision r) => new(r.Id, r.DocumentId, r.RevisionNumber, r.AuthorId, r.Author, r.Content, r.ChangeNote, r.CreatedAt);
+    private static DocumentRevisionDto ToRevisionDto(DocumentRevision r) => new(r.Id, r.DocumentId, r.RevisionNumber, r.AuthorId, r.Author, r.Content, r.ChangeNote, r.CreatedAt, r.Title, r.IsRestore, r.RestoredFromRevision);
     private static DocumentFolderDto ToFolderDto(DocumentFolder f) => new(f.Id, f.ProjectId, f.ParentId, f.Name, f.CreatedAt, f.UpdatedAt);
 }

@@ -850,25 +850,27 @@ def bulk_update_tasks(body: BulkTaskUpdate, authorization: str | None = Header(N
             errors.append({"task_id": tid, "error": "task not found"})
             continue
         try:
-            updates = {}
-            if body.status is not None:
-                service.set_status(s, tid, body.status, changed_by=uid, reason="bulk",
-                                   status_reason=body.status_reason)
-            if body.priority is not None:
-                updates["priority"] = body.priority
-            if body.sprint_id is not None:
-                updates["sprint_id"] = body.sprint_id
-            if body.assignee_id is not None:
-                updates["assignee_id"] = body.assignee_id
-            elif body.clear_assignee:
-                updates["assignee_id"] = None
-            # v3.2 批量改截止日期：clear_due_date 优先清空；否则按传入 due_date 设置
-            if body.clear_due_date:
-                updates["due_date"] = None
-            elif body.due_date is not None:
-                updates["due_date"] = body.due_date
-            if updates:
-                service.update_task(s, tid, **updates)
+            # Roll back this item only. Validate ordinary fields before status side effects.
+            with s.begin_nested():
+                updates = {}
+                if body.priority is not None:
+                    updates["priority"] = body.priority
+                if body.sprint_id is not None:
+                    updates["sprint_id"] = body.sprint_id
+                if body.assignee_id is not None:
+                    updates["assignee_id"] = body.assignee_id
+                elif body.clear_assignee:
+                    updates["assignee_id"] = None
+                # v3.2 批量改截止日期：clear_due_date 优先清空；否则按传入 due_date 设置
+                if body.clear_due_date:
+                    updates["due_date"] = None
+                elif body.due_date is not None:
+                    updates["due_date"] = body.due_date
+                if updates:
+                    service.update_task(s, tid, **updates)
+                if body.status is not None:
+                    service.set_status(s, tid, body.status, changed_by=uid, reason="bulk",
+                                       status_reason=body.status_reason)
             results.append({"task_id": tid, "ok": True})
             affected_pids.add(task.project_id)
         except Exception as e:

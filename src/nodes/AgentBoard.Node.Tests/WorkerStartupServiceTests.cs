@@ -46,6 +46,38 @@ public class WorkerStartupServiceTests
     }
 
     [Fact]
+    public async Task Both_codex_instances_heartbeat_with_their_own_identity()
+    {
+        var seen = new Dictionary<int, string?>();
+        var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stub = new StubHandler { OnSend = req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/heartbeat"))
+            {
+                seen[int.Parse(path.Split('/')[^2])] = req.Headers.Authorization?.Parameter;
+                if (seen.Count == 2) both.TrySetResult();
+            }
+            var id = path.Contains("codex-two") ? 102 : 101;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(new { id }) };
+        }};
+        using var http = new HttpClient(stub);
+        var (wo, ab, agents) = BuildOpts();
+        agents.WorkBuddy.Command = "";
+        agents.Codex.AgentBoardToken = "first";
+        agents.Codex2.Command = "codex";
+        agents.Codex2.AgentId = "codex-two";
+        agents.Codex2.AgentBoardToken = "second";
+        using var svc = new WorkerStartupService(new FixedHttpFactory(http), Options.Create(wo),
+            Options.Create(ab), Options.Create(agents), ThreeAgentRegistry(), NullLogger<WorkerStartupService>.Instance);
+        await svc.StartAsync(CancellationToken.None);
+        try { await both.Task.WaitAsync(TimeSpan.FromSeconds(15)); }
+        finally { await svc.StopAsync(CancellationToken.None); }
+        Assert.Equal("first", seen[101]);
+        Assert.Equal("second", seen[102]);
+    }
+
+    [Fact]
     public async Task Skips_registration_when_server_url_empty()
     {
         var stub = new StubHandler();

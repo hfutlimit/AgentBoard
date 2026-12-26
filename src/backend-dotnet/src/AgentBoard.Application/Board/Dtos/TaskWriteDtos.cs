@@ -55,7 +55,8 @@ public sealed record BulkTaskUpdateRequest(
 	string? Status,
 	string? Priority,
 	int? AssigneeId,
-	string? DueDate);
+	string? DueDate,
+	string? StatusReason = null);
 
 // ===== P6: AI task generation proxy (BFF module 6, 2026-08-23) =====
 //

@@ -96,6 +96,16 @@ public sealed class InboxStore
             """;
         partial.ExecuteNonQuery();
 
+        // A deliberate re-dispatch gets a new assignment ID. Unlike legacy
+        // keys, a replay of a completed outbox assignment is never new work.
+        using var assigned = c.CreateCommand();
+        assigned.CommandText = """
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_inbox_assignment
+              ON worker_execution_inbox(execution_key)
+              WHERE execution_key GLOB 'workflow:task.assigned:*:assignment:*'
+            """;
+        assigned.ExecuteNonQuery();
+
         using var status = c.CreateCommand();
         status.CommandText = "CREATE INDEX IF NOT EXISTS ix_inbox_status ON worker_execution_inbox(status)";
         status.ExecuteNonQuery();

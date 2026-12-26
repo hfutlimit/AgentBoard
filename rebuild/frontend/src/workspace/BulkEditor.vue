@@ -83,7 +83,7 @@ const options = computed<Record<string, string>>(() => {
         ...Object.fromEntries(
           (sprints.value || [])
             .filter(
-              (s) => s.status !== 'completed' || props.selected.some((t) => t.sprint_id === s.id)
+              (s) => s.status !== 'completed' || props.selected.every((t) => t.sprint_id === s.id)
             )
             .map((s) => [s.id, s.title])
         )

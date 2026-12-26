@@ -200,7 +200,7 @@ class TestSnapshot:
         row = rows[0]
         assert row["agent_id"] == "a"
         assert row["worker_id"] == "W1"
-        assert row["cli_command"].startswith("codebuddy")
+        assert "cli_command" not in row
         assert row["model"] == "m"
         assert row["enabled"] is True
         assert row["online"] is True

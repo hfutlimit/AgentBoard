@@ -48,6 +48,7 @@ from ...core.common.enums import (
     Status,
     StatusReason,
 )
+from ...core.infrastructure.outbox import OutboxRepository
 from ...core.common.models import utc_now  # noqa: F401
 
 from ..identity.models import (
@@ -1119,7 +1120,7 @@ def dispatch_implementation_task(
          - agent_type=picked_agent.agent_type（避免 .NET mapper 缺值 DLQ）
          - workload_type（PR-2 已支持）
 
-    返 (task, instance) 或 None（无候选不阻塞，task 留 todo 等下次重试）。
+    投递成功返回 (task, instance)。无候选或投递待重试时返回 None。
     """
     task = s.get(Task, task_id)
     if task is None:
@@ -1198,35 +1199,36 @@ def dispatch_implementation_task(
             agent_registry_id=agent.id,
             source="schedule",
             workload_type=workload_type,
-            commit=True,
+            commit=False,
         )
     except Exception as e:
         # CAS 失败（被别的 emulator 抢先 claim）→ skip
         log.info("PR-10 dispatch: task %s try_assign_task 失败：%s，跳过",
                  task_id, e)
         return None
-    # publish 4 字段齐全的 task.assigned（PR-5 helper 自动 resolve worker）
-    # 注：PR-10 这里没传 agent_type —— Agent 模型无 agent_type 字段；
-    # 改走 .NET 端按 agent_id 查注册的 tool（PR-12 启动注册时填到 worker 配置）
-    # 本期 tool 类型（workbuddy/codex）从 _DISPATCH_AGENT_TYPE 反查
-    # A targeted Worker can consume task.assigned before the request-level
-    # transaction exits. Commit assignment/state before publishing work.
-    s.commit()
-    tool = resolve_agent_executor_type(agent, s=s, worker_id=inst.worker_id)
+    # Persist the target and claim together. A crash after commit leaves a
+    # recoverable event, and a worker never sees an uncommitted assignment.
     from ...core.infrastructure import messaging as mq
-    mq.publish_workflow_event(
-        mq.EVENT_TASK_ASSIGNED,
-        "task",
-        task_id,
-        ref_id=task.story_id,
-        agent_id=agent.agent_id,  # 逻辑身份（body 留 trace）
-        worker_id=inst.worker_id,  # PR-5：物理身份 → routing key
-        agent_type=tool,  # 关键：.NET mapper 必填，缺值 → DLQ
-        workload_type=workload_type,
-        # P0-2（2026-09-01 review）：task type 进 body，
-        # .NET prompt builder 按 design/dev/qa 分执行语义
-        task_type=str(task.type or "") or None,
-    )
+    from ...core.infrastructure.outbox_publisher import OutboxPublisher
+    try:
+        tool = resolve_agent_executor_type(agent, s=s, worker_id=inst.worker_id)
+        row = OutboxRepository().add(
+            s, mq.EVENT_TASK_ASSIGNED, "task", task_id, ref_id=task.story_id,
+            agent_id=agent.agent_id, payload={
+                "assignment_id": ta.id, "worker_id": inst.worker_id,
+                "agent_type": tool,
+                "task_type": str(task.type or "") or None, "workload_type": workload_type,
+            },
+        )
+        s.commit()
+    except Exception:
+        s.rollback()
+        raise
+    if not OutboxPublisher().deliver(s, row):
+        s.commit()
+        log.warning("task %s delivery pending in workflow outbox %s", task_id, row.id)
+        return None
+    s.commit()
     log.info(
         "PR-10 dispatch: task %s → agent_id=%s agent_type=%s worker_id=%s "
         "(%s)",
@@ -1587,29 +1589,9 @@ def get_run(s: Session, id: int) -> AgentRun | None:
 
 
 def complete_sprint(s: Session, id: int) -> Sprint:
-    """完成 Sprint：将其状态改为 completed，未完成任务退回 todo。
-
-    Story 265 修复：直接 SQL UPDATE 必须同时清 status_reason / previous_status，
-    否则 blocked 任务退回后会残留「status=todo + status_reason=blocked_reason」
-    的不一致状态，违反「非 done/blocked 必清 reason」业务规则。
-    """
-    sp = s.get(Sprint, id)
-    if not sp:
-        raise NotFound(f"sprint {id} not found")
-    if sp.status == SprintStatus.COMPLETED:
-        raise InvalidValue("sprint is already completed")
-    sp.status = SprintStatus.COMPLETED
-    # 未完成任务退回 todo（backlog 已下线），并清掉残留的 reason / previous_status
-    s.query(Task).filter(
-        Task.sprint_id == sp.id,
-        Task.status.notin_([Status.DONE])
-    ).update({
-        "sprint_id": None,
-        "status": Status.TODO,
-        "status_reason": None,
-        "previous_status": None,
-    })
-    _commit(s); s.refresh(sp); return sp
+    """Compatibility entry point for callers importing the scheduling module."""
+    from ..projects.service import complete_sprint as complete_project_sprint
+    return complete_project_sprint(s, id)
 
 
 def update_schedule(s: Session, id: int, **fields) -> AgentSchedule | None:

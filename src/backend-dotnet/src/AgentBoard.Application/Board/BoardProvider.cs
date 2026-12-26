@@ -358,16 +358,19 @@ public sealed class BoardProvider : IBoardProvider
 		var backlog = tasks.Count(t => t.Status == "todo");
 		var active = tasks.Count(t => t.Status is "in_progress" or "in_review");
 
-		var thirtyDaysAgo = DateTime.Now.Date.AddDays(-30);
+		var now = DateTime.UtcNow;
+		var thirtyDaysAgo = now.AddDays(-30);
 		var dailyCreated = tasks
 			.Where(t => t.CreatedAt >= thirtyDaysAgo)
 			.GroupBy(t => t.CreatedAt.Date)
 			.OrderBy(g => g.Key)
 			.Select(g => new DayCount(g.Key.ToString("yyyy-MM-dd"), g.Count()))
 			.ToList();
-		var dailyDone = tasks
-			.Where(t => t.Status == "done" && t.UpdatedAt >= thirtyDaysAgo)
-			.GroupBy(t => t.UpdatedAt.Date)
+		var ids = tasks.Select(t => t.Id).ToArray();
+		var completions = await _taskHistory.ListAsync(h => ids.Contains(h.TaskId) &&
+			h.ToStatus == "done" && h.FromStatus != "done" && h.CreatedAt >= thirtyDaysAgo && h.CreatedAt <= now, ct);
+		var dailyDone = completions
+			.GroupBy(h => h.CreatedAt.Date)
 			.OrderBy(g => g.Key)
 			.Select(g => new DayCount(g.Key.ToString("yyyy-MM-dd"), g.Count()))
 			.ToList();
@@ -720,7 +723,6 @@ public sealed class BoardProvider : IBoardProvider
 			task.Title = title;
 		}
 		if (priority is not null) task.Priority = priority;
-		if (statusReason is not null) task.StatusReason = statusReason;
 		if (description is not null) task.Description = description;
 		if (spec is not null) task.Spec = spec;
 		if (assigneeId is not null) task.AssigneeId = assigneeId;
@@ -742,9 +744,8 @@ public sealed class BoardProvider : IBoardProvider
 		if (status is not null && status != task.Status)
 		{
 			var fromStatus = task.Status;
-			await RecordTaskStatusHistoryAsync(id, fromStatus, status, null, null, ct);
-			task.PreviousStatus = fromStatus;
-			task.Status = status;
+			TaskTransitions.Apply(task, status, statusReason);
+			await RecordTaskStatusHistoryAsync(id, fromStatus, status, CurrentUserId, statusReason, ct);
 		}
 
 		task.UpdatedAt = DateTime.UtcNow;
@@ -785,10 +786,8 @@ public sealed class BoardProvider : IBoardProvider
 		if (status == fromStatus)
 			return ToTaskDto(task); // no-op
 
+		TaskTransitions.Apply(task, status, statusReason);
 		await RecordTaskStatusHistoryAsync(id, fromStatus, status, CurrentUserId, statusReason, ct);
-		task.PreviousStatus = fromStatus;
-		task.Status = status;
-		task.StatusReason = statusReason;
 		task.UpdatedAt = DateTime.UtcNow;
 
 		_tasks.Update(task);
@@ -818,9 +817,8 @@ public sealed class BoardProvider : IBoardProvider
 			if (status is not null && status != task.Status)
 			{
 				var fromStatus = task.Status;
-				await RecordTaskStatusHistoryAsync(id, fromStatus, status, CurrentUserId, null, ct);
-				task.PreviousStatus = fromStatus;
-				task.Status = status;
+				TaskTransitions.Apply(task, status, request.StatusReason);
+				await RecordTaskStatusHistoryAsync(id, fromStatus, status, CurrentUserId, request.StatusReason, ct);
 			}
 			if (priority is not null) task.Priority = priority;
 			if (assigneeId is not null) task.AssigneeId = assigneeId;
@@ -890,6 +888,13 @@ public sealed class BoardProvider : IBoardProvider
 		if (taskId == dependsOnId.Value)
 			throw new InvalidValueException("a task cannot depend on itself");
 
+		if (dependencyType is null or "blocks" or "blocked_by")
+		{
+			var reverse = dependencyType == "blocked_by";
+			await RejectBlockingCycleAsync(reverse ? dependsOnId.Value : taskId,
+				reverse ? taskId : dependsOnId.Value, ct);
+		}
+
 		var dep = new TaskDependency
 		{
 			TaskId = taskId,
@@ -901,6 +906,24 @@ public sealed class BoardProvider : IBoardProvider
 		await _dependencies.AddAsync(dep, ct);
 		await _uow.SaveChangesAsync(ct);
 		return new TaskDependencyDto(dep.Id, dep.TaskId, dep.DependsOnId, dep.DependencyType, dep.CreatedAt);
+	}
+
+	// A blocks edge points from the dependent to its prerequisite.
+	// Walk only reachable edges, batching a whole frontier into one query.
+	private async Task RejectBlockingCycleAsync(int dependent, int prerequisite, CancellationToken ct)
+	{
+		var seen = new HashSet<int> { prerequisite };
+		var frontier = new[] { prerequisite };
+		while (frontier.Length > 0)
+		{
+			var edges = await _dependencies.ListAsync(d =>
+				(d.DependencyType == "blocks" && frontier.Contains(d.TaskId)) ||
+				(d.DependencyType == "blocked_by" && frontier.Contains(d.DependsOnId)), ct);
+			frontier = edges.Select(d => d.DependencyType == "blocks" ? d.DependsOnId : d.TaskId)
+				.Where(seen.Add).ToArray();
+			if (seen.Contains(dependent))
+				throw new DuplicateException("blocking dependency would create a cycle");
+		}
 	}
 
 	/// <inheritdoc cref="IBoardProvider.RemoveTaskDependencyAsync"/>

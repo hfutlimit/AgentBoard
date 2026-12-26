@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "check": "vue-tsc --noEmit",
+    "test": "node --experimental-strip-types --test offlineQueue.test.mjs",
     "build": "npm run check && vite build"
   },
   "dependencies": {
@@ -18,6 +19,7 @@
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",
     "@vitejs/plugin-vue": "6.0.1",
+    "fake-indexeddb": "6.2.4",
     "typescript": "5.9.3",
     "vite": "7.3.1",
     "vue-tsc": "3.1.5"

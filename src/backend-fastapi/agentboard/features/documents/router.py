@@ -174,6 +174,8 @@ def update_document(did: int, body: DocumentPatch, s: Session = Depends(get_sess
         if "story_id" in body.model_fields_set:
             fields["story_id"] = body.story_id
         r = service.update_document(s, did, **fields)
+    except service.RevisionConflict as e:
+        raise HTTPException(status_code=409, detail={"code": "revision_conflict", "current": e.current})
     except service.InvalidValue as e:
         raise HTTPException(status_code=422, detail=str(e))
     return service._ser(api_helpers._need(r, "document"))
@@ -308,6 +310,8 @@ def restore_document_revision(did: int, body: DocumentRevisionRestoreIn, s: Sess
             s, id=did, revision_number=body.revision_number,
             change_note=body.change_note, author_id=body.author_id, author=body.author,
         )
+    except service.RevisionConflict as e:
+        raise HTTPException(status_code=409, detail={"code": "revision_conflict", "current": e.current})
     except service.NotFound as e:
         raise HTTPException(status_code=404, detail=str(e))
     except service.InvalidValue as e:

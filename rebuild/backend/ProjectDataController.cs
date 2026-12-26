@@ -53,10 +53,14 @@ public sealed class ProjectDataController(AppDbContext db, IProjectAccessService
         if (cached != null) return Ok(cached);
         var rows = db.Tasks.Where(t => t.ProjectId == id);
         var counts = await rows.GroupBy(t => t.Status).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(r => r.Key, r => r.Count, ct);
-        var cutoff = DateTime.UtcNow.AddDays(-30);
+        var now = DateTime.UtcNow;
+        var cutoff = now.AddDays(-30);
         var created = await rows.Where(t => t.CreatedAt >= cutoff).GroupBy(t => t.CreatedAt.Date)
             .OrderBy(g => g.Key).Select(g => new { Day = g.Key, Count = g.Count() }).ToListAsync(ct);
-        var completed = await rows.Where(t => t.Status == "done" && t.UpdatedAt >= cutoff).GroupBy(t => t.UpdatedAt.Date)
+        var completed = await db.TaskStatusHistories
+            .Where(h => h.ToStatus == "done" && h.FromStatus != "done" && h.CreatedAt >= cutoff &&
+                        h.CreatedAt <= now && rows.Any(t => t.Id == h.TaskId))
+            .GroupBy(h => h.CreatedAt.Date)
             .OrderBy(g => g.Key).Select(g => new { Day = g.Key, Count = g.Count() }).ToListAsync(ct);
         var total = counts.Values.Sum();
         var done = counts.GetValueOrDefault("done");

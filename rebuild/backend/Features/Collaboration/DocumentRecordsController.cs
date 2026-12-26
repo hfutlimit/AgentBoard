@@ -113,8 +113,11 @@ public sealed class DocumentRecordsController(AppDbContext db, ICurrentUser acto
     [HttpPatch("{id:int}")]
     public async Task<IActionResult> Update(int id, UpdateDocument body, CancellationToken ct)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var doc = await scope.Documents(true).FirstOrDefaultAsync(d => d.Id == id, ct);
         if (doc is null) return NotFound();
+        if (body.ExpectedRevisionNumber is int expected && expected != doc.CurrentRevisionNumber)
+            return Conflict(new { detail = new { code = "revision_conflict", current = doc.CurrentRevisionNumber } });
         if (body.Type is not null && !Types.Contains(body.Type)) return UnprocessableEntity();
         var folderId = body.HasFolderId ? body.FolderId : doc.FolderId;
         var epicId = body.HasEpicId ? body.EpicId : doc.EpicId;
@@ -129,6 +132,7 @@ public sealed class DocumentRecordsController(AppDbContext db, ICurrentUser acto
             return UnprocessableEntity(new { detail = "标题不能为空" });
         if (body.Status != null && doc.Status != body.Status && !Transitions.GetValueOrDefault(doc.Status, []).Contains(body.Status))
             return BadRequest(new { detail = "文档状态转换无效" });
+        var previous = (doc.Title, doc.Content);
         if (body.Status != null) doc.Status = body.Status;
         if (body.Title is not null) doc.Title = body.Title.Trim();
         if (body.Content is not null) doc.Content = body.Content;
@@ -137,7 +141,11 @@ public sealed class DocumentRecordsController(AppDbContext db, ICurrentUser acto
         doc.EpicId = epicId;
         doc.StoryId = storyId;
         doc.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync(ct);
+        if (previous != (doc.Title, doc.Content))
+            await DocumentHistory.Append(db, doc, doc.Title, doc.Content, "PATCH", actor, null, ct);
+        else
+            await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return Ok(doc);
     }
 
@@ -177,6 +185,7 @@ public sealed record CreateDocument(int ProjectId, [Required, MaxLength(300)] st
     string? Content, string Type = "plan", string Status = "draft", int? FolderId = null, int? EpicId = null, int? StoryId = null);
 public sealed class UpdateDocument
 {
+    public int? ExpectedRevisionNumber { get; init; }
     [MinLength(1), MaxLength(300)] public string? Title { get; init; }
     public string? Content { get; init; }
     public string? Type { get; init; }

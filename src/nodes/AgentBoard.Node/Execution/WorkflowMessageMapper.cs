@@ -93,6 +93,10 @@ public sealed class WorkflowMessageMapper
         // for rework: same task re-issued for round=2 must produce a fresh
         // execution (otherwise rework stalls on the dedupe row from round 1).
         var refSegment = msg.RefId?.ToString() ?? "0";
+        // Outbox redelivery keeps the assignment identity, even after completion.
+        if (msg.Event == "task.assigned" && msg.CorrelationId?.StartsWith("assignment:", StringComparison.Ordinal) == true
+            && long.TryParse(msg.CorrelationId["assignment:".Length..], out var assignment) && assignment > 0)
+            refSegment = $"assignment:{assignment}";
         return new ExecutionRequest(
             ExecutionKey: $"workflow:{keySuffix}:{msg.EntityId}:{refSegment}:{agentType}",
             WorkloadType: workloadType,

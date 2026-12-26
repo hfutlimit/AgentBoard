@@ -46,10 +46,10 @@ public interface IDocumentProvider : IProvider
 
     Task<DocumentRevisionDto?> GetRevisionAsync(int documentId, int revisionNumber, CancellationToken ct);
 
-    Task<DocumentRevisionDto> SaveRevisionAsync(
+    Task<DocumentDto> SaveRevisionAsync(
         int documentId, SaveRevisionRequest request, CancellationToken ct);
 
-    Task<DocumentRevisionDto> RestoreRevisionAsync(
+    Task<DocumentDto> RestoreRevisionAsync(
         int documentId, int revisionNumber, RestoreRevisionRequest request, CancellationToken ct);
 
     // ---- Document Folders ----

@@ -40,14 +40,16 @@ public sealed class AdminReportingController(AppDbContext db, ICurrentUser actor
             .Select(g => new { Status = g.Key, Count = g.Count() })
             .ToDictionaryAsync(row => row.Status, row => row.Count, ct);
 
-        // Match the original report: a completed task is counted on its current updated_at date.
+        // Each transition into done counts, including completion after a reopen.
         var now = DateTime.UtcNow;
         var since = now.AddDays(-30);
         var created = await tasks.Where(t => t.CreatedAt >= since && t.CreatedAt <= now)
             .GroupBy(t => t.CreatedAt.Date).OrderBy(g => g.Key)
             .Select(g => new DailyCount(g.Key, g.Count())).ToListAsync(ct);
-        var done = await tasks.Where(t => t.Status == "done" && t.UpdatedAt >= since && t.UpdatedAt <= now)
-            .GroupBy(t => t.UpdatedAt.Date).OrderBy(g => g.Key)
+        var done = await db.TaskStatusHistories
+            .Where(h => h.ToStatus == "done" && h.FromStatus != "done" && h.CreatedAt >= since &&
+                        h.CreatedAt <= now && tasks.Any(t => t.Id == h.TaskId))
+            .GroupBy(h => h.CreatedAt.Date).OrderBy(g => g.Key)
             .Select(g => new DailyCount(g.Key, g.Count())).ToListAsync(ct);
 
         return Ok(new

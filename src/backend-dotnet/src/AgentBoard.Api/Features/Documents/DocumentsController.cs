@@ -112,19 +112,18 @@ public sealed class DocumentsController : ControllerBase
     }
 
     [HttpPost("{documentId:int}/revisions")]
-    public async Task<ActionResult<DocumentRevisionDto>> SaveRevision(int documentId, [FromBody] RevisionSaveRequest body, CancellationToken ct)
+    public async Task<ActionResult<DocumentDto>> SaveRevision(int documentId, [FromBody] RevisionSaveRequest body, CancellationToken ct)
     {
         var dto = await _provider.SaveRevisionAsync(
-            documentId, new SaveRevisionRequest(body.Content, body.ChangeNote, body.Author), ct);
+            documentId, new SaveRevisionRequest(body.Content, body.ChangeNote, body.Author, body.ExpectedRevisionNumber, body.Title), ct);
         return StatusCode(201, dto);
     }
 
     [HttpPost("{documentId:int}/revisions/restore")]
-    public async Task<ActionResult<DocumentRevisionDto>> RestoreRevision(int documentId, [FromBody] RevisionRestoreRequest body, CancellationToken ct)
+    public async Task<ActionResult<DocumentDto>> RestoreRevision(int documentId, [FromBody] RevisionRestoreRequest body, CancellationToken ct)
     {
         var dto = await _provider.RestoreRevisionAsync(
-            documentId, 0, new RestoreRevisionRequest(body.ChangeNote, body.Author), ct);
-        // Note: revision_number should come from query or body; simplified for now
+            documentId, body.RevisionNumber, new RestoreRevisionRequest(body.ChangeNote, body.Author), ct);
         return Ok(dto);
     }
 }

@@ -11,7 +11,7 @@ import { Inject } from '@angular/core';
 import { filter } from 'rxjs/operators';
 
 import { ThemeService } from './core/services/theme';
-import { ApiService, AUTH_EXPIRED_EVENT, OFFLINE_QUEUE_FLUSH_EVENT, perfTracker, ApiMetric, resolveApiBase } from './api.service';
+import { ApiService, AUTH_EXPIRED_EVENT, OFFLINE_QUEUE_CHANGED, perfTracker, ApiMetric, resolveApiBase } from './api.service';
 import { LoginComponent } from './login/login';
 import { AgentRow, AgentSchedule, ApiKeyInfo, Attachment, AuditLog, Comment, Epic, ItemType, KanbanBoard, KanbanStory, Notification, OverviewStats, Priority, Project, ProjectTabKind, ProjectMember, ProjectStats, ReviewStats, ReviewTimeoutResult, Sprint, SprintStatus, Status, Story, StoryStatusHistoryRow, Task, TaskDependencies, UserProfile, WebhookConfig, DocumentItem, DocumentCommentItem, DocumentFolder, DocumentRevisionItem, DocumentType, DocumentStatus, DOCUMENT_TYPES, DOCUMENT_STATUSES, ProposalItem, ProposalRoundItem, ProposalQuestionItem, ProposalStatus, PROPOSAL_STATUSES, TicketRequestItem, TicketType, TicketItem } from './models';
 import { BottomTabBarComponent } from './bottom-tab-bar/bottom-tab-bar';
@@ -1289,6 +1289,7 @@ export class App implements OnInit, OnDestroy {
   private toastTimer?: ReturnType<typeof setTimeout>;
   private notifTimer?: ReturnType<typeof setInterval>;    // Task 401: 通知轮询
   private readonly handleAuthExpired = (): void => {
+    this.refreshQueue();
     this.currentUser.set('');
     this.isAdmin.set(false);
     this.isOwner.set(false);
@@ -1352,27 +1353,35 @@ export class App implements OnInit, OnDestroy {
   };
   // Task 402: 网络离线检测
   // Epic 21 Story 21.4: 优化离线状态提示
+  readonly pendingHead = signal<{ key: string; label: string } | null>(null);
+
+  private readonly refreshQueue = (): void => {
+    const pending = this.api.pendingWrites?.() ?? [];
+    this.offlineQueueCount.set(pending.length);
+    const row = pending[0];
+    this.pendingHead.set(row && row.state !== 'queued'
+      ? { key: row.key, label: row.method + ' ' + row.path } : null);
+  };
+
   private readonly handleOnline = (): void => {
     this.offlineBanner.set(false);
-    this.offlineQueueCount.set(0);
-    // Task 472: flush offline queue when back online
-    const queue = (() => {
-      try { return JSON.parse(localStorage.getItem('agentboard_offline_queue') || '[]'); }
-      catch { return []; }
-    })();
-    if (queue.length > 0) {
-      localStorage.removeItem('agentboard_offline_queue');
-      this.notify(`已恢复网络，正在重发 ${queue.length} 个离线操作…`);
-    }
+    void this.replayQueue();
   };
+
   private readonly handleOffline = (): void => {
     this.offlineBanner.set(true);
-    // 同步更新离线队列计数
-    try {
-      const queue = JSON.parse(localStorage.getItem('agentboard_offline_queue') || '[]');
-      this.offlineQueueCount.set(queue.length);
-    } catch { this.offlineQueueCount.set(0); }
+    this.refreshQueue();
   };
+
+  async replayQueue(action?: 'retry' | 'remove'): Promise<void> {
+    const head = this.pendingHead();
+    if (action && (!head || !confirm(action === 'retry'
+      ? '请先核对服务器记录，重复提交可能产生重复数据。确定重试？'
+      : '确认移除这条本机记录？未提交的内容将丢失。'))) return;
+    const count = await this.api.flushOfflineQueue?.(action && head ? { action, key: head.key } : undefined);
+    this.refreshQueue();
+    if (count) this.notify('已提交 ' + count + ' 个离线操作');
+  }
 
   // Epic 21 Story 21.4: 全局错误边界处理器
   private readonly handleGlobalError = (event: ErrorEvent): void => {
@@ -1473,11 +1482,10 @@ export class App implements OnInit, OnDestroy {
     }, 60000);
     // Epic 81 (v6.9): 后台自动刷新轮询（若用户偏好已开启则沿用，默认关闭）
     if (this.autoRefresh()) this.startAutoTimer();
-    // Story 21.4: 初始化时更新离线队列计数
-    try {
-      const queue = JSON.parse(localStorage.getItem('agentboard_offline_queue') || '[]');
-      this.offlineQueueCount.set(queue.length);
-    } catch { this.offlineQueueCount.set(0); }
+    this.offlineBanner.set(!navigator.onLine);
+    window.addEventListener(OFFLINE_QUEUE_CHANGED, this.refreshQueue);
+    window.addEventListener('storage', this.refreshQueue);
+    this.refreshQueue();
     // Epic 26 Task 702: 加载搜索历史记录
     this.loadSearchHistory();
     // Task 716/711/815/817: 全局快捷键 - '?' 键打开快捷键帮助，Ctrl+A 全选，Del 删除选中，/ 聚焦搜索，←→ 导航
@@ -1639,9 +1647,12 @@ export class App implements OnInit, OnDestroy {
     }
     try {
       const me = await firstValueFrom(this.api.me());
+      if (token !== localStorage.getItem('agentboard_token')) return;
       this.currentUser.set(me.username);
       this.isAdmin.set(me.is_admin ?? false);
       localStorage.setItem('agentboard_user', me.username);
+      this.api.bindOfflineUser?.(me, token);
+      void this.replayQueue();
       localStorage.setItem('agentboard_is_admin', String(me.is_admin ?? false));
       // 关键（Epic 151 / Story 328 a11y 修复）：token 有效时必须关闭 authVisible，
       // 否则之前 showLogin() 留下的登录 modal 仍然遮挡主内容区，loadRoute 也
@@ -1668,6 +1679,8 @@ export class App implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     window.removeEventListener(AUTH_EXPIRED_EVENT, this.handleAuthExpired);
+    window.removeEventListener(OFFLINE_QUEUE_CHANGED, this.refreshQueue);
+    window.removeEventListener('storage', this.refreshQueue);
     window.removeEventListener('online', this.handleOnline);    // Task 402
     window.removeEventListener('offline', this.handleOffline);
     window.removeEventListener('error', this.handleGlobalError);
@@ -3079,6 +3092,8 @@ export class App implements OnInit, OnDestroy {
       );
       localStorage.setItem('agentboard_token', result.token);
       localStorage.setItem('agentboard_user', result.username);
+      this.api.bindOfflineUser?.(result, result.token);
+      void this.replayQueue();
       localStorage.setItem('agentboard_is_admin', String(result.is_admin ?? false));
       this.currentUser.set(result.username);
       this.isAdmin.set(result.is_admin ?? false);
@@ -3118,6 +3133,7 @@ export class App implements OnInit, OnDestroy {
     localStorage.removeItem('agentboard_token');
     localStorage.removeItem('agentboard_user');
     localStorage.removeItem('agentboard_is_admin');
+    this.refreshQueue();
     this.currentUser.set('');
     this.isAdmin.set(false);
     this.isOwner.set(false);

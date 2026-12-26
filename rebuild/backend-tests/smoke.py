@@ -106,7 +106,36 @@ def run(dll: Path | None, remote: str | None = None):
             api("POST", f"/api/sprints/{other_sprint}/activate", {}, token)
             assert api("GET", f"/api/sprints/{sprint}", token=token)["status"] == "planning"
             api("GET", f"/api/sprints/{sprint}", token=other["token"], expected=403)
+            work = f"/api/tasks/{defaults[1]['id']}"
+            api("PATCH", work, {"sprint_id": other_sprint, "status": "in_progress"}, token)
+            api("PUT", work + "/status", {"status": "in_review"}, token)
             api("POST", f"/api/sprints/{other_sprint}/complete", {}, token)
+            reset = api("GET", work, token=token)
+            assert reset["status"] == "todo" and reset["sprint_id"] is None
+            history = api("GET", work + "/status-history", token=token)
+            assert (history[0]["from_status"], history[0]["to_status"]) == ("in_review", "todo")
+            api("PATCH", work, {"sprint_id": other_sprint}, token, 422)
+            api("POST", f"/api/stories/{story}/tasks", {"sprint_id": other_sprint, "title": "closed"}, token, 422)
+            batch = api("POST", "/api/tasks/bulk-update",
+                        {"task_ids": [defaults[1]["id"]], "sprint_id": other_sprint}, token)
+            assert len(batch["errors"]) == 1 and not batch["updated"]
+            members = f"/api/projects/{project}/members"
+            user = api("POST", members, {"username": "other"}, token, 201)["user_id"]
+            api("PATCH", work, {"assignee_id": user}, token)
+            api("DELETE", f"{members}/{user}", token=token)
+            assert api("GET", work, token=token)["assignee_id"] is None
+            # The generated implementation already depends on the design.
+            design = f"/api/tasks/{defaults[0]['id']}"
+            api("POST", design + "/dependencies", {"depends_on_id": defaults[1]["id"]}, token, 409)
+            api("POST", design + "/dependencies",
+                {"depends_on_id": defaults[1]["id"], "dependency_type": "relates_to"}, token, 201)
+            stats = api("GET", f"/api/projects/{project}/stats", token=token)
+            assert sum(d["count"] for d in stats["daily_done"]) == 1
+            api("PUT", url + "/status", {"status": "in_progress"}, token)
+            assert api("GET", f"/api/projects/{project}/stats", token=token)["daily_done"] == stats["daily_done"]
+            api("PUT", url + "/status", {"status": "in_review"}, token)
+            api("PUT", url + "/status", {"status": "done", "status_reason": "completed"}, token)
+            assert sum(d["count"] for d in api("GET", f"/api/projects/{project}/stats", token=token)["daily_done"]) == 2
             api("DELETE", f"/api/sprints/{other_sprint}", token=token)
             # Exercise binary upload/download under authentication without touching workstation files.
             multipart = b'--SmokeBoundary\r\nContent-Disposition: form-data; name="file"; filename="smoke.txt"\r\nContent-Type: text/plain\r\n\r\nattachment round trip\r\n--SmokeBoundary--\r\n'

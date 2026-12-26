@@ -31,7 +31,9 @@ public sealed record UpdateFolderRequest(
 public sealed record SaveRevisionRequest(
     string? Content,
     string? ChangeNote,
-    string? Author);
+    string? Author,
+    int? ExpectedRevisionNumber,
+    string? Title);
 
 /// <summary>Request body for restoring an older document revision.</summary>
 public sealed record RestoreRevisionRequest(

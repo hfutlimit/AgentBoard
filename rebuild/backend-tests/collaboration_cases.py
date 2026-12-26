@@ -24,6 +24,11 @@ def validate_collaboration(api, project, epic, token, outsider, admin):
     revisions = read(path + "/revisions")
     assert [v["revision_number"] for v in revisions] == [3, 2, 1]
     assert revisions[0]["restored_from_revision"] == 1
+    patched = api("PATCH", path, {"content": "PATCH revision"}, token)
+    assert patched["current_revision_number"] == 4
+    post(path + "/revisions", {"expected_revision_number": 3, "content": "stale", "change_note": "old"}, 409)
+    api("PATCH", path, {"expected_revision_number": 3, "title": "stale"}, token, 409)
+    assert read(path + "/revisions/4")["content"] == read(path)["content"] == "PATCH revision"
     comment = post(path + "/comments", {"content": "验收评论"}, 201)
     assert read(path + "/comments/count")["count"] == 1
     api("PATCH", f"/api/document-comments/{comment['id']}", {"content": "已核对"}, token)

@@ -1,6 +1,6 @@
 import { HttpClient, HttpErrorResponse, HttpHeaders, HttpParams } from '@angular/common/http';
 import { Injectable } from '@angular/core';
-import { Observable, of, throwError, timer, Subject } from 'rxjs';
+import { firstValueFrom, Observable, of, throwError, timer, Subject } from 'rxjs';
 import { catchError, tap, map, switchMap, mergeMap, debounceTime, takeUntil } from 'rxjs/operators';
 
 import { ApiErrorBody, ApiKeyInfo, Attachment, AuthResult, Comment, Epic, KanbanBoard, Notification, OverviewStats, PagedResult, Project, ProjectMember, ProjectStats, ReviewStats, ReviewTimeoutResult, Sprint, Story, Task, AgentSchedule, AgentRun, TaskDependencies, AuditLog, UserProfile, WebhookConfig, DocumentItem, DocumentCommentItem, DocumentFolder, DocumentRevisionItem, DocumentType, DocumentStatus, ProposalItem, ProposalRoundItem, ProposalQuestionItem, ProposalStatus, TicketRequestItem, TicketType, TicketItem, AgentRow, StoryStatusHistoryRow, AgentBehaviorConfigPayload, EffectiveBehaviorConfig, BehaviorPreviewResponse, ProjectLearningItem } from './models';
@@ -214,35 +214,25 @@ class PerformanceTracker {
 
 export const perfTracker = new PerformanceTracker();
 
-// ========== Offline Queue (Task 472) ==========
-const OFFLINE_QUEUE_KEY = 'agentboard_offline_queue';
+// Legacy entries lack an owner. Never submit them with another user's identity.
+const QUEUE_PREFIX = 'agentboard:write:v2:';
+export const OFFLINE_QUEUE_CHANGED = 'agentboard:queue-changed';
 
 interface QueuedRequest {
-  id: string;
+  key: string;
   method: string;
   path: string;
   body?: unknown;
   params?: Record<string, string | number | undefined>;
-  timestamp: number;
+  state: 'queued' | 'sending' | 'check';
 }
 
-function getOfflineQueue(): QueuedRequest[] {
-  try {
-    return JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
-  } catch { return []; }
+function eligibleWrite(path: string, body: unknown): boolean {
+  if (!/^\/api\/(projects|epics|stories|tasks|comments|documents|document-comments|sprints|proposals)(?:\/|$)/.test(path))
+    return false;
+  if (/webhook|credential|api-key|password|secret|token/i.test(path)) return false;
+  return !/"[^"]*(?:password|token|secret|authorization|api[_-]?key|credential|cookie)[^"]*"\s*:/i.test(JSON.stringify(body ?? {}));
 }
-
-function saveOfflineQueue(queue: QueuedRequest[]): void {
-  localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue.slice(0, 50))); // max 50
-}
-
-function addToOfflineQueue(req: QueuedRequest): void {
-  const queue = getOfflineQueue();
-  queue.push(req);
-  saveOfflineQueue(queue);
-}
-
-export const OFFLINE_QUEUE_FLUSH_EVENT = 'agentboard:flush-offline-queue';
 
 export interface WorkerDiscussion {
   id: number; task_id: number; status: string; subject: string; turn: number; max_rounds: number;
@@ -358,27 +348,101 @@ export class ApiService {
   // base on the dev server so proxy.conf.json can forward /api to the local
   // backend. Production keeps the injected absolute URL.
   readonly baseUrl = resolveApiBase();
-  private _isOnline = navigator.onLine;
-  private _retryCount = 3; // Task 470: max retries for exponential backoff
+  private _retryCount = 3;
+  private session?: { token: string; owner: string };
+  private replaying = false;
 
-  constructor(private readonly http: HttpClient) {
-    window.addEventListener('online', () => {
-      this._isOnline = true;
-      window.dispatchEvent(new CustomEvent(OFFLINE_QUEUE_FLUSH_EVENT));
-    });
-    window.addEventListener('offline', () => { this._isOnline = false; });
+  constructor(private readonly http: HttpClient) {}
+
+  bindOfflineUser(user: { id: number; username: string }, token: string): void {
+    if (token && token === localStorage.getItem('agentboard_token')) {
+      this.session = { token, owner: QUEUE_PREFIX + JSON.stringify([this.baseUrl, user.id, user.username]) + ':' };
+    }
   }
 
-  // Task 472: flush offline queue when back online
-  flushOfflineQueue(httpFn: (req: QueuedRequest) => Observable<any>): void {
-    const queue = getOfflineQueue();
-    if (!queue.length) return;
-    const token = localStorage.getItem('agentboard_token');
-    const headers = token ? new HttpHeaders({ Authorization: `Bearer ${token}` }) : undefined;
-    for (const req of queue) {
-      httpFn(req).subscribe({ next: () => {}, error: () => {} });
+  private queueOwner(): string | undefined {
+    return this.session && this.session.token === localStorage.getItem('agentboard_token')
+      ? this.session.owner : undefined;
+  }
+
+  pendingWrites(): QueuedRequest[] {
+    const owner = this.queueOwner();
+    if (!owner) return [];
+    const rows: QueuedRequest[] = [];
+    for (const key of Object.keys(localStorage).filter(k => k.startsWith(owner)).sort()) {
+      const raw = localStorage.getItem(key);
+      if (raw === null) continue; // Another tab finished the request.
+      try {
+        const entry = JSON.parse(raw) as QueuedRequest;
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(entry.method) &&
+            typeof entry.path === 'string' && eligibleWrite(entry.path, entry.body)) {
+          rows.push({ ...entry, key });
+          continue;
+        }
+      } catch { /* Preserve unreadable writes for manual removal. */ }
+      rows.push({ key, method: '', path: '本地记录无法读取', state: 'check' });
     }
-    saveOfflineQueue([]);
+    return rows;
+  }
+
+  private enqueueWrite(method: string, path: string, body: unknown, params: QueuedRequest['params']): void {
+    const owner = this.queueOwner();
+    if (!owner || !eligibleWrite(path, body)) throw new Error('此操作需要联网后提交');
+    const pending = this.pendingWrites();
+    if (pending.length >= 50) throw new Error('离线队列已满，请先处理待提交操作');
+    const last = pending.at(-1);
+    const sequence = Math.max(Date.now(), last ? Number(last.key.slice(owner.length).split('-')[0]) + 1 : 0);
+    const key = owner + sequence + '-' + crypto.getRandomValues(new Uint32Array(2)).join('-');
+    localStorage.setItem(key, JSON.stringify({ key, method, path, body, params, state: 'queued' }));
+    window.dispatchEvent(new Event(OFFLINE_QUEUE_CHANGED));
+  }
+
+  async flushOfflineQueue(decision?: { key: string; action: 'retry' | 'remove' }): Promise<number> {
+    const owner = this.queueOwner();
+    if (!owner || !navigator.onLine || this.replaying) return 0;
+    this.replaying = true;
+    const replay = async () => {
+      let count = 0;
+      while (navigator.onLine && owner === this.queueOwner()) {
+        const row = this.pendingWrites()[0];
+        if (!row) break;
+        if (row.state !== 'queued') {
+          if (row.key !== decision?.key) break; // Unknown outcome: never retry automatically.
+          if (decision.action === 'remove') {
+            localStorage.removeItem(row.key);
+            continue;
+          }
+        }
+        if (!eligibleWrite(row.path, row.body)) break;
+        localStorage.setItem(row.key, JSON.stringify({ ...row, state: 'sending' }));
+        try {
+          const response = await firstValueFrom(this.http.request<{ errors?: { task_id: number }[] }>(
+            row.method, this.baseUrl + row.path, { ...this.options(row.params), body: row.body }
+          ));
+          const bulk = /^\/api\/tasks\/bulk-(update|delete)$/.test(row.path);
+          if (bulk && !Array.isArray(response?.errors)) throw new Error('批量操作结果未知');
+          if (response?.errors?.length) {
+            if (bulk) {
+              row.body = { ...row.body as object, task_ids: response.errors.map(e => e.task_id) };
+            }
+            throw new Error('部分操作失败');
+          }
+          localStorage.removeItem(row.key);
+          apiCache.invalidate();
+          count++;
+        } catch {
+          localStorage.setItem(row.key, JSON.stringify({ ...row, state: 'check' }));
+          break;
+        }
+      }
+      return count;
+    };
+    try {
+      return navigator.locks ? await navigator.locks.request(owner, replay) : await replay();
+    } finally {
+      this.replaying = false;
+      window.dispatchEvent(new Event(OFFLINE_QUEUE_CHANGED));
+    }
   }
 
   // Cache invalidation helper
@@ -435,13 +499,9 @@ export class ApiService {
     const startTime = performance.now();
 
     // Task 472: offline queue — if offline, queue write operations
-    if (!this._isOnline && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase())) {
-      const queuedReq: QueuedRequest = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        method, path, body, params,
-        timestamp: Date.now(),
-      };
-      addToOfflineQueue(queuedReq);
+    if (!navigator.onLine && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase())) {
+      try { this.enqueueWrite(method, path, body, params); }
+      catch (error) { return throwError(() => error); }
       return throwError(() => new Error('离线，操作已加入队列，将在恢复网络后自动重试'));
     }
     return (this.http
@@ -462,7 +522,7 @@ export class ApiService {
         catchError((error: HttpErrorResponse) => {
           // Task 470: exponential backoff retry on transient server errors (500-503)
           // 不要在 429 上重试：429 是服务器明确说"等一下"，重试会更快耗尽配额
-          const retryable = error.status >= 500 && error.status < 504;
+          const retryable = method === 'GET' && error.status >= 500 && error.status < 504;
           if (retryable && _retries < this._retryCount) {
             const delay = Math.min(1000 * Math.pow(2, _retries), 8000); // 1s, 2s, 4s
             return timer(delay).pipe(

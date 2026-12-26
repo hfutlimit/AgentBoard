@@ -177,9 +177,12 @@ public sealed class BoardController(AppDbContext db, IProjectAccessService acces
         var page = await query.OrderBy(t => t.Id).Skip(offset).Take(limit).ToListAsync(ct);
         var ids = page.Select(t => t.Id).ToArray();
         var blockers = await (from dependency in db.TaskDependencies
-                              join task in db.Tasks on dependency.DependsOnId equals task.Id
-                              where ids.Contains(dependency.TaskId) && dependency.DependencyType == "blocks" && task.Status != "done"
-                              select new { dependency.TaskId, blocker = new { dependency_id = dependency.Id, task_id = task.Id, task.Status, task.Title } }).ToListAsync(ct);
+                              where dependency.DependencyType == "blocks" || dependency.DependencyType == "blocked_by"
+                              let dependent = dependency.DependencyType == "blocks" ? dependency.TaskId : dependency.DependsOnId
+                              let prerequisite = dependency.DependencyType == "blocks" ? dependency.DependsOnId : dependency.TaskId
+                              join task in db.Tasks on prerequisite equals task.Id
+                              where ids.Contains(dependent) && task.Status != "done"
+                              select new { TaskId = dependent, blocker = new { dependency_id = dependency.Id, task_id = task.Id, task.Status, task.Title } }).ToListAsync(ct);
         var byTask = blockers.ToLookup(b => b.TaskId, b => b.blocker);
         return Ok(new
         {
@@ -354,7 +357,7 @@ public sealed class BoardController(AppDbContext db, IProjectAccessService acces
         await Assign(item, input, ct);
         if (input.Status is { } target && target != oldStatus)
         {
-            ChangeStatus(item, target, input.StatusReason);
+            TaskTransitions.Apply(item, target, input.StatusReason);
             if (target is "done" or "blocked" or "todo") await TaskAssignmentService.FinishAsync(db, item, ct);
             db.TaskStatusHistories.Add(new()
             {
@@ -371,24 +374,6 @@ public sealed class BoardController(AppDbContext db, IProjectAccessService acces
         return item;
     }
 
-    private static void ChangeStatus(TaskItem item, string target, string? reason)
-    {
-        var canMove = (item.Status, target) switch
-        {
-            ("todo", "in_progress" or "blocked") or ("in_progress", "in_review" or "todo" or "blocked") or
-            ("in_review", "done" or "in_progress" or "blocked") or ("done", "in_progress" or "blocked") or
-            ("blocked", "in_progress" or "todo" or "in_review" or "done") => true,
-            _ => false
-        };
-        if (!canMove) throw new IllegalTransitionException($"illegal transition: {item.Status} -> {target}");
-        if (target == "done" && reason is not ("completed" or "withdrawn") ||
-            target == "blocked" && reason is not ("blocked_by_other_ticket" or "pending_requirement_change" or "out_of_scope" or "duplicate" or "insufficient_agents" or "workflow_failed" or "workflow_cancelled" or "rework_limit_reached" or "legacy"))
-            throw new IllegalTransitionException($"invalid status_reason for {target}");
-        item.PreviousStatus = target == "blocked" ? item.Status : null;
-        item.StatusReason = target is "blocked" or "done" ? reason : null;
-        item.Status = target;
-    }
-
     private async Task Assign(TaskItem item, TaskInput input, CancellationToken ct)
     {
         if (input.Type is not (null or "dev" or "bug" or "qa" or "design")) throw new InvalidValueException("invalid task type");
@@ -398,8 +383,9 @@ public sealed class BoardController(AppDbContext db, IProjectAccessService acces
         if (input.SprintId.ValueKind != JsonValueKind.Undefined)
         {
             var sid = ReadId(input.SprintId);
-            if (sid is not null && !await db.Sprints.AnyAsync(s => s.Id == sid && s.ProjectId == item.ProjectId, ct))
-                throw new InvalidValueException("sprint belongs to another project or does not exist");
+            if (sid.HasValue && sid != item.SprintId && !await db.Sprints.AnyAsync(s =>
+                s.Id == sid && s.ProjectId == item.ProjectId && s.Status != "completed", ct))
+                throw new InvalidValueException("sprint must be open and belong to this project");
             item.SprintId = sid;
         }
         if (input.ClearAssignee) item.AssigneeId = null;

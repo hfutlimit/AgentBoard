@@ -426,8 +426,42 @@ def test_dispatch_publishes_task_assigned_with_all_fields(db_session, broker):
     assert m.task_type == "dev"
 
 
-def test_dispatch_no_candidate_leaves_task_in_todo(db_session, broker):
-    """无候选：task 留 todo，并持久化 deferred 原因。"""
+@pytest.mark.parametrize("interrupted", [False, True], ids=["broker-down", "exit-after-commit"])
+def test_dispatch_failed_publish_replays_original_assignment(db_session, broker, monkeypatch, interrupted):
+    from agentboard.core.infrastructure.outbox import WorkflowOutbox
+    from agentboard.core.infrastructure.outbox_publisher import OutboxPublisher
+    uid, pid = _setup_user_project(db_session)
+    story = _setup_epic_story(db_session, pid)
+    tid = _setup_task(db_session, pid, story, "dev", uid)
+    _setup_worker_agent(db_session, "codex-1", "codex", uid)
+    with monkeypatch.context() as patch:
+        if interrupted:
+            def exit_before_send(*args):
+                raise SystemExit()
+            patch.setattr(OutboxPublisher, "deliver", exit_before_send)
+            with pytest.raises(SystemExit):
+                dispatch_implementation_task(db_session, tid)
+        else:
+            patch.setattr(broker, "publish", lambda *args, **kwargs: False)
+            assert dispatch_implementation_task(db_session, tid) is None
+    # Discard all uncommitted work and ORM state, as on process exit.
+    db_session.close()
+    row = db_session.query(WorkflowOutbox).filter_by(entity_id=tid, event="task.assigned").one()
+    assert row.published_at is None and row.attempts == (0 if interrupted else 1)
+    assignment = db_session.get(Task, tid).current_assignment_id
+    publisher = OutboxPublisher()
+    assert publisher.deliver(db_session, row)
+    db_session.commit()
+    assert publisher.deliver(db_session, row)
+    messages = broker._queues["agentboard.workflow.agent.dev-pc-01"]
+    assert len(messages) == 1
+    msg = mq_mod.WorkflowMessage.from_bytes(messages[0])
+    assert (msg.agent_id, msg.agent_type, msg.task_type) == ("codex-1", "codex", "dev")
+    assert msg.correlation_id == f"assignment:{assignment}"
+
+
+def test_dispatch_no_candidate_blocks_owned_task(db_session, broker):
+    """T3.1: owned tasks wait for an agent online transition."""
     user_id, project_id = _setup_user_project(db_session)
     story_id = _setup_epic_story(db_session, project_id)
     task_id = _setup_task(db_session, project_id, story_id, "dev", user_id)
@@ -437,7 +471,8 @@ def test_dispatch_no_candidate_leaves_task_in_todo(db_session, broker):
     assert result is None
     db_session.refresh(db_session.get(Task, task_id))
     task = db_session.get(Task, task_id)
-    assert task.status == Status.TODO.value
+    assert task.status == Status.BLOCKED.value
+    assert task.status_reason == "insufficient_agents"
     assert '"code": "no_runnable_agent"' in task.assignment_deferred_reason
     assert task.assignment_deferred_at is not None
 

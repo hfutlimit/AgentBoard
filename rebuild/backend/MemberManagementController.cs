@@ -71,10 +71,17 @@ public sealed class MemberManagementController(AppDbContext db, IProjectAccessSe
             foreach (var story in stories) { db.Entry(story).Property("OwnerUserId").CurrentValue = target; Record("story", story.Id, target); }
             Notify(target, project, "owner_transferred", "成员移除后工作已移交", $"{tasks.Count} 项任务与 {stories.Count} 个故事已移交给你。");
         }
+        var assigned = await db.Tasks.Where(t => t.ProjectId == project && t.AssigneeId == id).ToListAsync(ct);
+        foreach (var task in assigned)
+        {
+            if (task.Status != "done") await TaskAssignmentService.ReleaseAsync(db, task, ct);
+            task.AssigneeId = null;
+            task.UpdatedAt = DateTime.UtcNow;
+        }
         db.Remove(member);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        return Ok(new { ok = true, removed = true, transferred_tasks = tasks.Count, transferred_stories = stories.Count, receiver });
+        return Ok(new { ok = true, removed = true, unassigned_tasks = assigned.Count, transferred_tasks = tasks.Count, transferred_stories = stories.Count, receiver });
 
         void Record(string kind, int entity, int target) => db.Add(new WorkTransfer
         {

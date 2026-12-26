@@ -126,12 +126,8 @@ async function transact<T>(
 export const listQueue = (owner: string) => transact(owner, 'readonly', (rows) => rows)
 export async function enqueue(owner: string, path: string, method: string, body?: string) {
   await transact(owner, 'readwrite', (rows, s) => {
-    if (
-      rows.some(
-        (r) => r.state === 'queued' && r.method === method && r.path === path && r.body === body
-      )
-    )
-      return
+    // Each user action gets its own ID. Equal payloads separated by
+    // another edit (A -> B -> A) and identical comments are distinct writes.
     if (rows.length >= 50) throw new Error('此账户已有 50 项待处理操作，请先处理队列。')
     const now = Date.now()
     s.add({

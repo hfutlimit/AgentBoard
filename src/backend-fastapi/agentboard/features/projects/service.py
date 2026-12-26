@@ -20,7 +20,7 @@ from ...core.common.enums import (
 )
 from ...core.common.models import utc_now
 from ..identity.models import User
-from ..work_items.models import Task
+from ..work_items.models import Task, TaskStatusHistory
 
 log = logging.getLogger("agentboard.features.projects.service")
 
@@ -227,9 +227,8 @@ def get_project_stats(s: Session, project_id: int) -> dict:
 
     优化：使用单个查询获取多个统计值，减少数据库往返次数
     """
-    from datetime import timedelta, datetime as dt
     from sqlalchemy import func, case
-    now = dt.now()
+    now = utc_now()
     thirty_days_ago = now - timedelta(days=30)
 
     # 使用条件聚合一次获取所有计数统计
@@ -268,20 +267,15 @@ def get_project_stats(s: Session, project_id: int) -> dict:
         .all()
     )
 
-    # 每日完成任务数（status 变为 done）
+    # Count each transition into done, including a later completion after reopening.
+    day = func.date(TaskStatusHistory.created_at)
     daily_done = (
-        s.query(
-            func.date(Task.updated_at).label("day"),
-            func.count(Task.id).label("count"),
-        )
-        .filter(
-            Task.project_id == project_id,
-            Task.status == Status.DONE,
-            Task.updated_at >= thirty_days_ago,
-        )
-        .group_by(func.date(Task.updated_at))
-        .order_by(func.date(Task.updated_at))
-        .all()
+        s.query(day.label("day"), func.count(TaskStatusHistory.id).label("count"))
+        .join(Task, Task.id == TaskStatusHistory.task_id)
+        .filter(Task.project_id == project_id, TaskStatusHistory.to_status == Status.DONE,
+                TaskStatusHistory.from_status != Status.DONE,
+                TaskStatusHistory.created_at.between(thirty_days_ago, now))
+        .group_by(day).order_by(day).all()
     )
 
     return {
@@ -298,28 +292,29 @@ def get_project_stats(s: Session, project_id: int) -> dict:
 # ---------- Admin: user management ----------
 
 def complete_sprint(s: Session, id: int) -> Sprint:
-    """完成 Sprint：将其状态改为 completed，未完成任务退回 todo。
-
-    Story 265 修复：直接 SQL UPDATE 必须同时清 status_reason / previous_status，
-    否则 blocked 任务退回后会残留「status=todo + status_reason=blocked_reason」
-    的不一致状态，违反「非 done/blocked 必清 reason」业务规则。
-    """
+    """完成迭代，并在同一事务中记录未完成任务的退回与指派释放。"""
     sp = s.get(Sprint, id)
     if not sp:
         raise NotFound(f"sprint {id} not found")
     if sp.status == SprintStatus.COMPLETED:
         raise InvalidValue("sprint is already completed")
     sp.status = SprintStatus.COMPLETED
-    # 未完成任务退回 todo（backlog 已下线），并清掉残留的 reason / previous_status
-    s.query(Task).filter(
-        Task.sprint_id == sp.id,
-        Task.status.notin_([Status.DONE])
-    ).update({
-        "sprint_id": None,
-        "status": Status.TODO,
-        "status_reason": None,
-        "previous_status": None,
-    })
+    from ..work_items.service import release_task_assignment
+    now = utc_now()
+    tasks = s.query(Task).filter(Task.sprint_id == sp.id, Task.status != Status.DONE).with_for_update().all()
+    for task in tasks:
+        if task.status != Status.TODO:
+            s.add(TaskStatusHistory(task_id=task.id, from_status=task.status,
+                                    to_status=Status.TODO, reason=f"sprint {sp.id} completed",
+                                    created_at=now))
+        if task.current_assignment_id is not None:
+            release_task_assignment(s, task, outcome="released", clear_deferred=True, commit=False)
+            task.assignee_id = None
+        task.claimed_by = task.claimed_at = None
+        task.status = Status.TODO
+        task.status_reason = task.previous_status = task.sprint_id = None
+        task.updated_at = now
+    _invalidate_project_stats_cache(sp.project_id)
     _commit(s); s.refresh(sp); return sp
 
 

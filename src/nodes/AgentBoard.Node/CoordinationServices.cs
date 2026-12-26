@@ -95,7 +95,7 @@ public sealed class WorkerStartupService : BackgroundService
 
     // 本地缓存：tool name -> AgentInstance id + 该 agent 的 bearer token
     // （P0-1：instance heartbeat 必须用注册时同一个身份，否则 401/403）
-    private readonly Dictionary<string, (long InstanceId, string Token)> _instances = new();
+    private readonly Dictionary<string, (string Tool, long InstanceId, string Token)> _instances = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// P0-3 fail-fast 的可观察面：ExecuteAsync 抛出的致命配置错误会先记录到
@@ -177,7 +177,7 @@ public sealed class WorkerStartupService : BackgroundService
                 ("cursor",    "Cursor",    _agents.Cursor,    "agent"),
                 ("qoder",     "Qoder",     _agents.Qoder,     "qoderclicn"),
             };
-            var registeredTools = _instances.Keys
+            var registeredTools = _instances.Values.Select(entry => entry.Tool)
                 .Where(t => supportedClis.Any(c => c.Tool == t))
                 .ToList();
             if (registeredTools.Count == 0)
@@ -360,7 +360,7 @@ public sealed class WorkerStartupService : BackgroundService
                 if (instData != null && instData.TryGetValue("id", out var idObj) &&
                     long.TryParse(idObj?.ToString(), out var idVal))
                 {
-                    _instances[tool] = (idVal, agentToken);
+                    _instances[agentId] = (tool, idVal, agentToken);
                     _log.LogInformation(
                         "PR-12: agent {Agent} (tool={Tool}) instance {Id} registered (identity={Identity})",
                         agentId, tool, idVal,
@@ -377,9 +377,9 @@ public sealed class WorkerStartupService : BackgroundService
     private async Task HeartbeatAllAsync(CancellationToken ct)
     {
         if (_instances.Count == 0) return;
-        try
+        foreach (var entry in _instances.Values)
         {
-            foreach (var (tool, entry) in _instances)
+            try
             {
                 var client = _http.CreateClient();
                 // P0-1：heartbeat 用注册时的同一身份，服务端按 user 校验
@@ -395,10 +395,10 @@ public sealed class WorkerStartupService : BackgroundService
                                    entry.InstanceId, resp.StatusCode);
                 }
             }
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            _log.LogDebug(ex, "PR-12: heartbeat batch failed");
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                _log.LogDebug(ex, "Heartbeat failed for instance {Id}", entry.InstanceId);
+            }
         }
     }
 
